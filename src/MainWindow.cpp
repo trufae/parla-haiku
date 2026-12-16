@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "AudioWindow.h"
 #include "Branding.h"
 #include <Alert.h>
 #include <Application.h>
@@ -419,7 +420,7 @@ void MainWindow::SelectAccount(uint32 id, bool force) {
         if (fDesiredAccount != id) { SelectAccount(fDesiredAccount,true); return; }
         if (!result.is_null() || fDeletingAccounts.count(id)) { LoadAccounts(); return; }
         SaveDraft(); fAccount = id; ++fChatRequest;
-        if (fImageWindow.IsValid()) fImageWindow.SendMessage(B_QUIT_REQUESTED);
+        if (fMediaWindow.IsValid()) fMediaWindow.SendMessage(B_QUIT_REQUESTED);
         ResetChat(); Clear(fChats); ClearPreviews();
         for (int32 i = 0; i < fAccounts->CountItems(); ++i) {
             auto* item = fAccounts->ItemAt(i);
@@ -1201,19 +1202,23 @@ void MainWindow::OpenAttachment(const Json& message) {
 void MainWindow::ViewAttachment(uint32 account, const Json& message) {
     uint32 id = message.value("id",0u);
     if (!account || !id) return;
+    std::string path = String(message,"file");
     MessageItem item(message);
-    if (!item.HasPreview()) {
-        if (!String(message,"file").empty()) OpenAttachment(message);
+    if (!item.HasPreview() && !item.HasAudio()) {
+        if (!path.empty()) OpenAttachment(message);
         else if (String(message,"downloadState") == "Available" || String(message,"downloadState") == "Failure")
             Call("download_full_message",Json::array({account,id}),[this](const Json& result) {
                 if (result.is_null()) fStatus->SetText("Attachment download queued");
             });
         return;
     }
-    if (fImageWindow.IsValid()) fImageWindow.SendMessage(B_QUIT_REQUESTED);
+    if (fMediaWindow.IsValid()) fMediaWindow.SendMessage(B_QUIT_REQUESTED);
     BMessage open('ixfl');
     open.AddUInt32("account",account); open.AddUInt32("message",id);
-    fImageWindow = BMessenger(new ImageWindow(String(message,"file"),String(message,"fileName","Image"),BMessenger(this),open));
+    BWindow* viewer;
+    if (item.HasAudio()) viewer = new AudioWindow(path,String(message,"fileName","Audio"),BMessenger(this),open);
+    else viewer = new ImageWindow(path,String(message,"fileName","Image"),BMessenger(this),open);
+    fMediaWindow = BMessenger(viewer);
 }
 void MainWindow::SaveSettings() {
     BMessage settings;

@@ -162,6 +162,11 @@ bool MessageItem::HasPreview() const {
         && (type == "Image" || type == "Gif" || type == "Sticker"
             || String(data,"fileMime").find("image/") == 0);
 }
+bool MessageItem::HasAudio() const {
+    auto type = String(data,"viewType");
+    return !String(data,"file").empty() && String(data,"downloadState","Done") == "Done"
+        && (type == "Voice" || type == "Audio" || String(data,"fileMime").find("audio/") == 0);
+}
 namespace {
 void WrapParagraph(const std::string& paragraph, const BFont& font, float width, std::vector<std::string>& lines) {
     if (paragraph.empty()) { lines.emplace_back(); return; }
@@ -217,7 +222,10 @@ void MessageItem::Update(BView* owner, const BFont* font) {
         body.resize(end); body += "\n[Long message: use Copy text for the complete contents]";
     }
     text += body;
-    if (!String(data, "fileName").empty()) text += "\n[Attachment: " + String(data, "fileName") + "]";
+    if (!String(data,"fileName").empty()) {
+        text += HasAudio() ? "\n[Play audio: " : "\n[Attachment: ";
+        text += String(data,"fileName") + "]";
+    }
     std::string download = String(data, "downloadState");
     if (download == "Available" || download == "Failure")
         text += "\n[Use Message → Download attachment]";
@@ -362,6 +370,7 @@ void MessageList::ShowActions(int32 index, BPoint point) {
     if (download == "Available" || download == "Failure") add("Download attachment",'down');
     if (!String(data,"file").empty()) {
         if (row->HasPreview()) add("Preview image…",'view');
+        else if (row->HasAudio()) add("Play audio…",'view');
         add("Open attachment externally…",'open');
         add("Save attachment…",'save');
     }

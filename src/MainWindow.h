@@ -115,7 +115,7 @@ private:
     std::string fSettings;
     std::string fLastError, fLog, fAccountsPath, fStartup;
     std::set<uint32> fSetupAccounts, fRelayPending;
-    BMessenger fDiagnosticsWindow, fImageWindow;
+    BMessenger fDiagnosticsWindow, fMediaWindow;
     bool fLogChanged = false;
     std::vector<std::string> fSecrets;
     BMessenger fErrorAlert;

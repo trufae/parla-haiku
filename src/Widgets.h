@@ -38,6 +38,7 @@ public:
     Json data;
     std::shared_ptr<BBitmap> preview;
     bool HasPreview() const;
+    bool HasAudio() const;
     bool previewsEnabled = true;
 private:
     std::vector<std::string> fLines;
