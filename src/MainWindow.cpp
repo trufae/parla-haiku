@@ -239,7 +239,7 @@ MainWindow::MainWindow(bool smokeTest)
     auto* conversation = new BGroupView(B_VERTICAL);
     BLayoutBuilder::Group<>(conversation,B_VERTICAL).SetInsets(B_USE_DEFAULT_SPACING)
         .AddGroup(B_HORIZONTAL,B_USE_DEFAULT_SPACING,0).Add(fTitle).AddGlue().Add(fAccept).End()
-        .AddGroup(B_HORIZONTAL).Add(fOlder).Add(fPinned).AddGlue().Add(fNewer).Add(fLatest).End()
+        .AddGroup(B_HORIZONTAL,B_USE_DEFAULT_SPACING,0).Add(fOlder).Add(fPinned).AddGlue().Add(fNewer).Add(fLatest).End()
         .Add(scroll,1).Add(fReplyBar,0).Add(fDraftBar,0)
         .AddGroup(B_HORIZONTAL,B_USE_DEFAULT_SPACING,0).Add(fAttach,0).Add(fEmoji,0).Add(fComposerScroll,1).Add(fSend,0).End();
     auto* clear = new BMenuItem("Clear attachment / reply", new BMessage('clra'));
@@ -1436,8 +1436,13 @@ void MainWindow::MessageReceived(BMessage* message) try {
         if (response.contains("disconnected")) {
             fReady = false; SetComposeEnabled(false); ShowError(String(response,"disconnected")); return;
         }
+        auto replyId = response.find("id");
+        if (replyId == response.end() || !replyId->is_number_unsigned()) {
+            ShowError("Cannot complete this action: Invalid Chatmail reply ID");
+            break;
+        }
         if (response.contains("result")) fLastReply = system_time();
-        uint64_t id = response.value("id",uint64_t(0));
+        uint64_t id = replyId->get<uint64_t>();
         auto i = fCallbacks.find(id);
         if (i != fCallbacks.end()) {
             auto callback = std::move(i->second); fCallbacks.erase(i);
