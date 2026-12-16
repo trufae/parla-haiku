@@ -34,18 +34,37 @@ void ShowTextWindow(const char* title, const std::string& text) {
     window->CenterOnScreen();
     window->Show();
 }
-Composer::Composer() : BTextView("message", B_WILL_DRAW | B_NAVIGABLE) {
+Composer::Composer() : BTextView("message", B_WILL_DRAW | B_NAVIGABLE | B_FRAME_EVENTS) {
     SetWordWrap(true); SetViewUIColor(B_DOCUMENT_BACKGROUND_COLOR);
     SetLowUIColor(B_DOCUMENT_BACKGROUND_COLOR);
+    SetInsets(4,4,4,4);
+    SetShiftToSend(false);
+    SetExplicitMinSize(BSize(180,ComposeHeight()));
+}
+void Composer::SetShiftToSend(bool enabled) {
+    fShiftToSend = enabled;
+    SetToolTip(enabled ? "Shift+Enter sends · Enter adds a line" : "Enter sends · Shift+Enter adds a line");
+}
+float Composer::ComposeHeight() const {
     font_height metrics; GetFontHeight(&metrics);
-    float height = ceilf(metrics.ascent + metrics.descent + metrics.leading) + 8;
-    SetExplicitMinSize(BSize(180,height));
-    SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED,height));
+    return ceilf(metrics.ascent + metrics.descent + metrics.leading) * std::clamp(CountLines(),int32(1),int32(4)) + 8;
 }
 void Composer::KeyDown(const char* bytes, int32 count) {
-    if (count == 1 && bytes[0] == B_ENTER && !(modifiers() & B_SHIFT_KEY))
+    if (count == 1 && bytes[0] == B_ENTER && bool(modifiers() & B_SHIFT_KEY) == fShiftToSend)
         Window()->PostMessage(kSend);
     else BTextView::KeyDown(bytes, count);
+}
+void Composer::InsertText(const char* text, int32 length, int32 offset, const text_run_array* runs) {
+    BTextView::InsertText(text,length,offset,runs);
+    if (Window()) Window()->PostMessage('cmod');
+}
+void Composer::DeleteText(int32 from, int32 to) {
+    BTextView::DeleteText(from,to);
+    if (Window()) Window()->PostMessage('cmod');
+}
+void Composer::FrameResized(float width, float height) {
+    BTextView::FrameResized(width,height);
+    if (Window()) Window()->PostMessage('csiz');
 }
 void Composer::MessageReceived(BMessage* message) {
     if (message->what == B_REFS_RECEIVED || message->WasDropped()) {
@@ -324,6 +343,33 @@ void ChatList::MouseDown(BPoint point) {
     add("Delete chat…",'dcht');
     if (auto* chosen = menu.Go(ConvertToScreen(point))) Window()->PostMessage(chosen->Message());
 }
+PreferencesWindow::PreferencesWindow(BMessenger target, bool notifications, bool previews, bool shiftToSend)
+    : BWindow(BRect(0,0,350,175),"Parla preferences",B_TITLED_WINDOW,
+        B_AUTO_UPDATE_SIZE_LIMITS | B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_CLOSE_ON_ESCAPE),
+      fTarget(target) {
+    fNotifications = new BCheckBox("notifications","Show desktop notifications",nullptr);
+    fPreviews = new BCheckBox("previews","Show inline image previews",nullptr);
+    fShiftToSend = new BCheckBox("shiftToSend","Press Shift+Enter to send",nullptr);
+    fNotifications->SetValue(notifications ? B_CONTROL_ON : B_CONTROL_OFF);
+    fPreviews->SetValue(previews ? B_CONTROL_ON : B_CONTROL_OFF);
+    fShiftToSend->SetValue(shiftToSend ? B_CONTROL_ON : B_CONTROL_OFF);
+    auto* apply = new BButton("apply","Apply",new BMessage('pfok'));
+    BLayoutBuilder::Group<>(this,B_VERTICAL).SetInsets(B_USE_WINDOW_SPACING)
+        .Add(fNotifications).Add(fPreviews).Add(fShiftToSend)
+        .AddGroup(B_HORIZONTAL).AddGlue()
+            .Add(new BButton("cancel","Cancel",new BMessage(B_QUIT_REQUESTED))).Add(apply).End();
+    SetDefaultButton(apply); CenterOnScreen(); Show();
+}
+
+void PreferencesWindow::MessageReceived(BMessage* message) {
+    if (message->what != 'pfok') { BWindow::MessageReceived(message); return; }
+    BMessage result('pfok');
+    result.AddBool("notifications",fNotifications->Value() == B_CONTROL_ON);
+    result.AddBool("previews",fPreviews->Value() == B_CONTROL_ON);
+    result.AddBool("shiftToSend",fShiftToSend->Value() == B_CONTROL_ON);
+    if (fTarget.SendMessage(&result) == B_OK) Quit();
+}
+
 ChoiceWindow::ChoiceWindow(const char* title, std::vector<Choice> choices, BMessenger target,
     BMessage result, const char* action, ChoicePage page)
     : BWindow(BRect(0,0,600,390),title,B_TITLED_WINDOW,B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE),

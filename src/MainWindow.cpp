@@ -66,6 +66,8 @@ MainWindow::MainWindow(bool smokeTest)
     BMessage settings; BFile file((fSettings + "/window").c_str(), B_READ_ONLY);
     if (settings.Unflatten(&file) == B_OK) {
         fShowPreviews = settings.GetBool("previews",true);
+        fNotifications = settings.GetBool("notifications",true);
+        fShiftToSend = settings.GetBool("shiftToSend",false);
         BRect frame;
         if (settings.FindRect("frame", &frame) == B_OK && frame.IsValid()) { MoveTo(frame.LeftTop()); ResizeTo(frame.Width(), frame.Height()); }
     }
@@ -92,6 +94,7 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(profile,"Profile settings…",'sett');
     MenuItem(profile,"Manage relays…",'rlys');
     MenuItem(profile,"Storage and previews…",'stor');
+    MenuItem(profile,"Preferences…",'pref',',');
     MenuItem(profile,"Delete this profile…",'rmcf');
     MenuItem(profile,"Open accounts folder",'adir');
     MenuItem(profile,"Copy my invitation",'invt');
@@ -159,7 +162,8 @@ MainWindow::MainWindow(bool smokeTest)
     auto* scroll = new BScrollView("messageScroll",fMessages,0,false,true);
     scroll->SetExplicitMinSize(BSize(380,300));
     fComposer = new Composer();
-    auto* composeScroll = new BScrollView("composeScroll",fComposer,0,false,false);
+    fComposer->SetShiftToSend(fShiftToSend);
+    fComposerScroll = new BScrollView("composeScroll",fComposer,0,false,true);
     fSend = new BButton("send","Send",new BMessage(kSend));
     fAttach = new BButton("attach","+",new BMessage('atch'));
     fAttach->SetToolTip("Attach a file");
@@ -170,8 +174,7 @@ MainWindow::MainWindow(bool smokeTest)
     fAttach->SetExplicitMinSize(BSize(buttonSize,buttonSize));
     fAttach->SetExplicitPreferredSize(BSize(buttonSize,buttonSize));
     fAttach->SetExplicitMaxSize(BSize(buttonSize,buttonSize));
-    composeScroll->SetExplicitMinSize(BSize(180,buttonSize));
-    composeScroll->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED,buttonSize));
+    UpdateComposerHeight();
     fAccept = new BButton("accept","Accept contact request",new BMessage('acpt'));
     fOlder = new BButton("older","Load earlier messages",new BMessage('oldr'));
     fNewer = new BButton("newer","Load newer messages",new BMessage('newr'));
@@ -187,13 +190,12 @@ MainWindow::MainWindow(bool smokeTest)
     auto* replyBar = new BGroupView(B_HORIZONTAL); fReplyBar = replyBar;
     BLayoutBuilder::Group<>(draftBar,B_HORIZONTAL).Add(fDraftLabel,1).Add(fRemoveAttachment,0);
     BLayoutBuilder::Group<>(replyBar,B_HORIZONTAL).Add(fReplyLabel,1).Add(fCancelReply,0);
-    fComposer->SetToolTip("Enter sends · Shift+Enter adds a line");
     auto* conversation = new BGroupView(B_VERTICAL);
     BLayoutBuilder::Group<>(conversation,B_VERTICAL).SetInsets(B_USE_DEFAULT_SPACING)
         .AddGroup(B_HORIZONTAL,B_USE_DEFAULT_SPACING,0).Add(fTitle).AddGlue().Add(fAccept).End()
         .AddGroup(B_HORIZONTAL).Add(fOlder).Add(fPinned).AddGlue().Add(fNewer).Add(fLatest).End()
         .Add(scroll,1).Add(fReplyBar,0).Add(fDraftBar,0)
-        .AddGroup(B_HORIZONTAL,B_USE_DEFAULT_SPACING,0).Add(fAttach,0).Add(fEmoji,0).Add(composeScroll,1).Add(fSend,0).End();
+        .AddGroup(B_HORIZONTAL,B_USE_DEFAULT_SPACING,0).Add(fAttach,0).Add(fEmoji,0).Add(fComposerScroll,1).Add(fSend,0).End();
     auto* clear = new BMenuItem("Clear attachment / reply", new BMessage('clra'));
     message->AddItem(clear);
     auto* split = new BSplitView(B_HORIZONTAL); split->AddChild(side); split->AddChild(conversation);
@@ -351,17 +353,33 @@ void MainWindow::LoadAccounts() {
     });
 }
 void MainWindow::SaveDraft() {
+    fDraftSaveAt = 0;
     if (!fAccount || !fChat) return;
-    fDrafts[{fAccount,fChat}] = {{"account",fAccount},{"chat",fChat},{"text",fComposer->Text()},
+    auto key = std::make_pair(fAccount,fChat);
+    if (!fComposer->TextLength() && fAttachment.empty() && !fQuote) {
+        if (fDrafts.erase(key)) WriteDrafts();
+        return;
+    }
+    Json draft = {{"account",fAccount},{"chat",fChat},{"text",fComposer->Text()},
         {"file",fAttachment},{"quote",fQuote},{"quoteText",fQuoteText},{"attachmentType",fAttachmentType}};
+    if (auto old = fDrafts.find(key); old != fDrafts.end() && old->second == draft) return;
+    fDrafts[key] = std::move(draft);
     WriteDrafts();
+}
+void MainWindow::UpdateComposerHeight() {
+    float height = fComposer->ComposeHeight();
+    if (height == fComposeHeight) return;
+    fComposeHeight = height;
+    fComposerScroll->SetExplicitMinSize(BSize(180,height));
+    fComposerScroll->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED,height));
 }
 void MainWindow::WriteDrafts() {
     Json all = Json::array();
     for (const auto& d : fDrafts) if (!String(d.second,"text").empty() || !String(d.second,"file").empty() || d.second.value("quote",0u)) all.push_back(d.second);
     std::string temp = fSettings + "/drafts.json.tmp";
     { std::ofstream file(temp); file << all.dump(); if (!file) { ShowError("Cannot save draft"); return; } }
-    chmod(temp.c_str(),0600); rename(temp.c_str(),(fSettings + "/drafts.json").c_str());
+    chmod(temp.c_str(),0600);
+    if (rename(temp.c_str(),(fSettings + "/drafts.json").c_str()) != 0) ShowError("Cannot replace the saved drafts");
 }
 void MainWindow::SelectAccount(uint32 id, bool force) {
     if (!id || fDeletingAccounts.count(id)) return;
@@ -504,9 +522,9 @@ void MainWindow::ChangeChat(uint32 account, uint32 chat, uint32 action) {
 }
 
 void MainWindow::Notify(uint32 account, uint32 chat) {
-    if (!account || !chat || (IsActive() && !IsMinimized() && account == fAccount && chat == fChat)) return;
+    if (!fNotifications || !account || !chat || (IsActive() && !IsMinimized() && account == fAccount && chat == fChat)) return;
     Call("is_chat_muted",Json::array({account,chat}),[this,account,chat](const Json& muted) {
-        if (muted != false || (IsActive() && !IsMinimized() && account == fAccount && chat == fChat)) return;
+        if (!fNotifications || muted != false || (IsActive() && !IsMinimized() && account == fAccount && chat == fChat)) return;
         BNotification notification(B_INFORMATION_NOTIFICATION);
         notification.SetGroup(kAppName);
         notification.SetTitle("New message");
@@ -979,7 +997,7 @@ void MainWindow::Connection(uint32 account) {
 }
 void MainWindow::Send() {
     if (!fReady || !fCanSend || fSending || (!fComposer->TextLength() && fAttachment.empty())) return;
-    uint32 account = fAccount, chat = fChat; uint64_t generation = fGeneration;
+    uint32 account = fAccount, chat = fChat;
     Json data = {{"text",fComposer->Text()}};
     if (!fAttachment.empty()) {
         data["file"] = fAttachment;
@@ -987,16 +1005,16 @@ void MainWindow::Send() {
     }
     if (fQuote) data["quotedMessageId"] = fQuote;
     SaveDraft(); fSending = true; SetComposeEnabled(fCanSend); fStatus->SetText("Sending…");
-    Call("send_msg",Json::array({account,chat,data}),[this,account,chat,generation](const Json& result) {
+    Call("send_msg",Json::array({account,chat,data}),[this,account,chat](const Json& result) {
         fSending = false;
+        const bool current = account == fAccount && chat == fChat;
         if (result.is_number()) {
-            fDrafts.erase({account,chat});
-            if (generation == fGeneration) {
+            if (current) {
                 fComposer->SetText(""); fQuote = 0; fAttachment.clear(); SaveDraft();
                 DraftLabel(); fStatus->SetText("Message queued · waiting for server");
-            }
+            } else if (fDrafts.erase({account,chat})) WriteDrafts();
         }
-        SetComposeEnabled(fCanSend); RefreshChats(); if (generation == fGeneration) RefreshMessages();
+        SetComposeEnabled(fCanSend); RefreshChats(); if (current) RefreshMessages();
     });
 }
 Json MainWindow::SelectedMessage() const {
@@ -1120,9 +1138,16 @@ void MainWindow::OpenAttachment(const Json& message) {
     auto* alert = new BAlert("Open attachment",("Open “" + String(message,"fileName","attachment") + "” with its associated application?").c_str(),"Cancel","Open");
     if (alert->Go() == 1 && be_roster->Launch(&ref) != B_OK) ShowError("No application could open this attachment");
 }
-bool MainWindow::QuitRequested() {
-    SaveDraft(); BMessage settings; settings.AddRect("frame",Frame()); settings.AddBool("previews",fShowPreviews);
+void MainWindow::SaveSettings() {
+    BMessage settings;
+    settings.AddRect("frame",Frame());
+    settings.AddBool("previews",fShowPreviews);
+    settings.AddBool("notifications",fNotifications);
+    settings.AddBool("shiftToSend",fShiftToSend);
     BFile file((fSettings + "/window").c_str(),B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE); settings.Flatten(&file);
+}
+bool MainWindow::QuitRequested() {
+    SaveDraft(); SaveSettings();
     be_app->PostMessage(B_QUIT_REQUESTED); return true;
 }
 void MainWindow::MessageReceived(BMessage* message) try {
@@ -1158,6 +1183,7 @@ void MainWindow::MessageReceived(BMessage* message) try {
         break;
     }
     case 'tick': {
+        if (fDraftSaveAt && system_time() >= fDraftSaveAt) SaveDraft();
         auto output = fRpc.TakeDiagnostics();
         if (!output.empty()) Log("Server stderr: " + output);
         if (fLogChanged) {
@@ -1176,6 +1202,17 @@ void MainWindow::MessageReceived(BMessage* message) try {
         break;
     }
     case 'dtls': if (message->GetInt32("which",0) == 1) Diagnostics(); break;
+    case 'cmod': fDraftSaveAt = system_time() + 500000; UpdateComposerHeight(); break;
+    case 'csiz': UpdateComposerHeight(); break;
+    case 'pref': new PreferencesWindow(BMessenger(this),fNotifications,fShowPreviews,fShiftToSend); break;
+    case 'pfok': {
+        fNotifications = message->GetBool("notifications",fNotifications);
+        fShiftToSend = message->GetBool("shiftToSend",fShiftToSend);
+        fComposer->SetShiftToSend(fShiftToSend);
+        bool previews = message->GetBool("previews",fShowPreviews);
+        if (previews != fShowPreviews) { fShowPreviews = previews; ClearPreviews(); RefreshMessages(); }
+        SaveSettings(); break;
+    }
     case 'pvrd': LoadPreviews(); break;
     case 'diag': Diagnostics(); Connection(fAccount); break;
     case 'rmcf': RemoveProfile(account); break;
@@ -1319,7 +1356,7 @@ void MainWindow::MessageReceived(BMessage* message) try {
         alert->Go(new BInvoker(new BMessage('stdo'),this)); break;
     }
     case 'stdo':
-        if (message->GetInt32("which",0) == 2) fShowPreviews = !fShowPreviews;
+        if (message->GetInt32("which",0) == 2) { fShowPreviews = !fShowPreviews; SaveSettings(); }
         if (message->GetInt32("which",0) > 0) { ClearPreviews(); RefreshMessages(); LoadPreviews(); }
         break;
     case 'svst':

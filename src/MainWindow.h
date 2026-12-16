@@ -7,6 +7,7 @@
 #include <FilePanel.h>
 #include <MenuField.h>
 #include <MessageRunner.h>
+#include <ScrollView.h>
 #include <StringView.h>
 #include <map>
 #include <memory>
@@ -48,6 +49,8 @@ private:
     void Events();
     void Send();
     void SaveDraft();
+    void SaveSettings();
+    void UpdateComposerHeight();
     void ShowError(const std::string& error);
     void Log(const std::string& text);
     std::string DiagnosticText(const std::string& text) const;
@@ -68,6 +71,7 @@ private:
     BListView* fChats;
     MessageList* fMessages;
     Composer* fComposer;
+    BScrollView* fComposerScroll;
     BTextControl* fSearch;
     BMenu* fAccounts;
     BMenuItem* fArchivedMenu;
@@ -76,6 +80,9 @@ private:
     BButton *fEmoji, *fCancelReply, *fRemoveAttachment;
     std::unique_ptr<MediaPreview> fPreviews;
     bool fShowPreviews = true;
+    bool fNotifications = true, fShiftToSend = false;
+    float fComposeHeight = 0;
+    bigtime_t fDraftSaveAt = 0;
     std::string fQuoteText, fAttachmentType;
     BButton *fSend, *fAttach, *fAccept, *fOlder, *fNewer, *fLatest, *fArchiveButton, *fPinned;
     std::unique_ptr<BFilePanel> fPanel;

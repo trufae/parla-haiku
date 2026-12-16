@@ -10,6 +10,7 @@
 #include <memory>
 #include <Bitmap.h>
 #include <Button.h>
+#include <CheckBox.h>
 
 constexpr uint32 kSend = 'send', kFormOK = 'frok', kRPC = 'rpc!';
 class Composer : public BTextView {
@@ -17,6 +18,14 @@ public:
     Composer();
     void KeyDown(const char* bytes, int32 count) override;
     void MessageReceived(BMessage* message) override;
+    void FrameResized(float width, float height) override;
+    void SetShiftToSend(bool enabled);
+    float ComposeHeight() const;
+protected:
+    void InsertText(const char* text, int32 length, int32 offset, const text_run_array* runs) override;
+    void DeleteText(int32 from, int32 to) override;
+private:
+    bool fShiftToSend = false;
 };
 class MessageItem : public BListItem {
 public:
@@ -129,6 +138,15 @@ private:
     BMessenger fTarget;
     uint32 fAccount;
     BTextControl* fName;
+};
+
+class PreferencesWindow : public BWindow {
+public:
+    PreferencesWindow(BMessenger target, bool notifications, bool previews, bool shiftToSend);
+    void MessageReceived(BMessage* message) override;
+private:
+    BMessenger fTarget;
+    BCheckBox *fNotifications, *fPreviews, *fShiftToSend;
 };
 
 class EmojiPicker : public BWindow {
