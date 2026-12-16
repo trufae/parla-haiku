@@ -7,9 +7,13 @@ Game kits, plus native notifications. CMake builds the UI. Cargo builds the upst
 Chatmail RPC server. The executable and server live together under
 `/boot/system/apps/Parla/`; the Deskbar entry launches the GUI directly.
 
-The core submodule is pinned to Chatmail 2.63.0
-(`de6f46971002c64b293d6095e66d8a1b7a11fd43`). Build scripts export that commit
+The core submodule is pinned to Chatmail 2.69.0
+(`189c007b9a343eb4639892fc3defafbf9f367da3`). Build scripts export that commit
 and apply patches to a private build tree. They do not modify the submodule.
+This version includes the scheduler shutdown fix previously carried as a local
+patch. It also retains unencrypted email for profiles configured to allow it.
+Chatmail 2.70 removes unencrypted sending and receiving.
+[Chatmail 2.70 changelog](https://github.com/chatmail/core/blob/v2.70.0/CHANGELOG.md)
 
 `0001-system-openssl.patch` adds one feature to select bundled SQLCipher without
 vendored OpenSSL. Native x86_64 builds use `openssl3_devel` from HaikuPorts.
@@ -45,9 +49,9 @@ real child process: fragmented JSON, Unicode, full stderr pipe, concurrent calls
 nonblocking event polling, timeout, EOF, invalid JSON and restart.
 
 `tests/core_smoke.py` launches the real core with a temporary account directory.
-It verifies profile configuration storage, Unicode, failed offline sends,
-chat/message list shapes, attachment copying and deletion. It never starts
-network I/O. Offline send failure is expected without a configured transport.
+It uses local-only test transports to verify profile configuration storage,
+Unicode, queued sends, chat/message list shapes, attachment copying and deletion.
+It never starts network I/O.
 
 The x86_64 workflow additionally launches the native window and verifies a
 successful handshake with the bundled core. The x86 cross-build checks that

@@ -176,18 +176,19 @@ ELF32 before package creation; the job fails if no hpkg is produced.
 
 ## Core port and verification
 
-Chatmail core 2.63.0 is a pinned submodule. Patches are applied to an exported
+Chatmail core 2.69.0 is a pinned submodule. Patches are applied to an exported
 build tree, leaving the submodule clean. CI cross-builds use pinned OpenSSL 3.5.9, with assembly disabled on x86 as in
 HaikuPorts. The native core build script can instead link Haiku's OpenSSL 3. SQLCipher remains bundled. TLS and OpenPGP checks remain enabled.
 Small, checksum-verified crate patches add Haiku networking support for Iroh.
 See [docs/PORTING.md](docs/PORTING.md) for details and limitations.
 
 The portable transport tests also run on Linux using ordinary CMake/CTest.
-The offline core integration test uses temporary unconfigured profiles. A separate
-loopback IMAP/SMTP test verifies encrypted delivery, temporary rejection and
-retry, scheduler stop/start and deleting an active profile. It uses local dummy
-credentials and sends nothing to external recipients. Native tests submit the actual New profile, Link another
-device, Existing email and Profile settings forms to an offline RPC fixture,
+The offline core integration test uses temporary profiles with local-only test
+transports. A separate loopback IMAP/SMTP test verifies encrypted and unencrypted
+delivery, temporary rejection and retry, scheduler stop/start and deleting an
+active profile. It uses local dummy credentials and sends nothing to external
+recipients. Native tests submit the actual New profile, Link another device,
+Existing email and Profile settings forms to an offline RPC fixture,
 check selected-account defaults and error recovery, and load malformed drafts.
 CI installs the hpkg, validates its Applications shortcut, and launches the
 installed GUI through that shortcut with its bundled real core. Release GUI

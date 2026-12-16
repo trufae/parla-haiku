@@ -104,6 +104,7 @@ def main():
                 message = call('send_msg',account,chat,dict(text=f'Parla SMTP test {number}'))
                 received = mail.get(timeout=30)
                 assert b'message-id:' in received.lower()
+                assert b'multipart/encrypted' in received.lower()
                 deadline = time.monotonic()+20
                 while call('get_message',account,message)['state'] < 26:
                     assert time.monotonic()<deadline, 'SMTP accepted but delivery state never advanced'
@@ -111,6 +112,13 @@ def main():
                 assert message in call('get_message_ids',account,chat,False,False)
                 assert 'Outgoing' in call('get_connectivity_html',account)
                 call('stop_io',account); call('start_io',account)
+            call('set_config',account,'force_encryption','0')
+            email_contact = call('create_contact',account,'email@example.invalid','Email recipient')
+            email_chat = call('create_chat_by_contact_id',account,email_contact)
+            email_text = 'Parla unencrypted email test'
+            call('send_msg',account,email_chat,dict(text=email_text))
+            assert email_text.encode('ascii') in mail.get(timeout=30)
+            call('set_config',account,'force_encryption','1')
             # A transient SMTP failure must stay queued, be visible in connectivity,
             # and recover on a network hint without resubmitting send_msg.
             reject.set()
@@ -171,7 +179,8 @@ def main():
             assert [a['id'] for a in call('get_all_accounts')] == [other]
             call('set_config',other,'displayname','Still responsive')
             assert call('get_config',other,'displayname') == 'Still responsive'
-            print('core network: SMTP/IMAP, retry, pins, forwarding, groups, timers, polls and profile deletion OK')
+            print('core network: encrypted and unencrypted SMTP, IMAP, retry, pins, '
+                  'forwarding, groups, timers, polls and profile deletion OK')
         except BaseException:
             stderr.flush(); stderr.seek(0); print(stderr.read()[-12000:],file=sys.stderr); raise
         finally:

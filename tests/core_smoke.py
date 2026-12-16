@@ -27,21 +27,13 @@ with tempfile.TemporaryDirectory(prefix="parla-core-") as directory:
         assert reply["id"] == sequence, reply
         assert "error" not in reply, (method, reply)
         return reply.get("result")
-    def send_offline(account, chat, data):
-        try:
-            call("send_msg", account, chat, data)
-        except AssertionError as error:
-            assert "No self addr configured" in str(error), error
-        else:
-            raise AssertionError("Unconfigured profile unexpectedly sent mail")
-        ids = call("get_message_ids", account, chat, False, False)
-        return ids[-1]
     try:
         info = call("get_system_info")
         assert info
         account = call("add_account")
         call("set_config", account, "displayname", "Haiku 日本語")
-        call("set_config", account, "addr", "haiku@example.org")
+        # Give both profiles identities without configuring a relay or starting I/O.
+        call("add_pseudo_transport", account, "haiku@example.invalid")
         assert call("get_config", account, "displayname") == "Haiku 日本語"
         call("set_config", account, "selfstatus", "Native Haiku profile")
         assert call("get_config", account, "selfstatus") == "Native Haiku profile"
@@ -52,11 +44,15 @@ with tempfile.TemporaryDirectory(prefix="parla-core-") as directory:
         assert call("import_vcard", account, card)
         contact = call("create_contact", account, "recipient@example.org", "Recipient")
         assert any(person["id"] == contact for person in call("get_contacts", account, 4, None))
-        chat = call("create_chat_by_contact_id", account, contact)
+        peer = call("add_account")
+        call("add_pseudo_transport", peer, "peer@example.invalid")
+        peer_card = call("make_vcard", peer, [1])
+        key_contact = call("import_vcard_contents", account, peer_card)[0]
+        chat = call("create_chat_by_contact_id", account, key_contact)
         channel = call("create_broadcast", account, "Announcements")
         assert call("get_full_chat_by_id", account, channel)["chatType"] == "OutBroadcast"
         text = "Native Haiku → Delta Chat\nCatalà 日本語"
-        message = send_offline(account, chat, dict(text=text))
+        message = call("send_msg", account, chat, dict(text=text))
         data = call("get_message", account, message)
         assert data["text"] == text and data["chatId"] == chat
         ids = call("get_message_ids", account, chat, False, False)
@@ -80,7 +76,7 @@ with tempfile.TemporaryDirectory(prefix="parla-core-") as directory:
         attachment = os.path.join(directory, "hello.txt")
         with open(attachment, "w") as output:
             output.write(text)
-        msg = send_offline(account, chat, dict(text="Attachment", file=attachment))
+        msg = call("send_msg", account, chat, dict(text="Attachment", file=attachment))
         assert msg in call("get_chat_media", account, chat, "File", "Vcard", None)
         saved = os.path.join(directory, "saved.txt")
         call("save_msg_file", account, msg, saved)
