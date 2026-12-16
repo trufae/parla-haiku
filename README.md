@@ -9,21 +9,29 @@ not yet feature-complete with [Parla](https://github.com/trufae/parla).
 
 ## What is implemented
 
-- Native menus, split views, chat search, message list, keyboard shortcuts,
-  system colors/fonts, file panels, drag-and-drop attachments and notifications.
+- Native menus, split views, keyboard shortcuts, system colors and fonts,
+  Tracker file panels and drops, and configurable desktop notifications.
 - New Chatmail profiles, existing email accounts, second-device setup codes,
   multiple profiles and backup import/export.
-- One-to-one chats and groups, contact/group invitations, contact requests,
-  text and attachments, replies, edits, reactions, delivery states and read receipts.
-- Earlier-message loading, archive, message deletion, send retry, local drafts
-  and restored window geometry.
+- One-to-one chats, groups and broadcast channels, scannable invitations,
+  known-contact picking, contact cards, and group membership controls.
+- Chat and message search, a quick chat switcher, first-unread navigation,
+  quoted and pinned message jumps, and a per-conversation media browser.
+- Replies, edits, forwarding, Saved Messages, reactions, delete for me or
+  everyone, delivery states and send retry. Chat actions include pinning,
+  muting, archiving, read/unread and disappearing-message timers.
+- A multiline composer with automatic draft saving and multiple attachments
+  per draft. Parla queues the files as separate messages and uses the caption
+  and reply on the first file.
 - A private stdio JSON-RPC subprocess, with asynchronous I/O, timeouts and
   bounded buffers. Account databases and keys remain owned by Chatmail core.
 
 Use **Profile → New profile** to create an identity, then exchange invitation
 links with another Delta Chat user using **Copy my invitation** and
-**Chat → Join invitation**. Enter sends; Shift+Enter inserts a newline.
-Attachments open with their native associated application after confirmation.
+**Chat → Join invitation**. **Show my invitation code** displays a QR code.
+Enter sends and Shift+Enter inserts a newline by default. Change the send key
+under **Profile → Preferences**. The Message menu can open a downloaded
+attachment in its associated application after confirmation.
 Errors appear in a native alert. **Profile → Diagnostics** shows RPC methods,
 request IDs, timings, core events and live server stderr. Pause updates to take a
 photo, or copy the report. Bounded `diagnostics.log` and `diagnostics.previous.log`
@@ -31,7 +39,8 @@ files are kept in Parla's settings directory. RPC passwords, setup codes and
 message bodies are not dumped; core logs can include account/server metadata.
 
 **Profile settings** shows relay addresses and setup status, with separate
-Chatmail/email/device-transfer recovery actions. **Delete this profile** removes
+Chatmail/email/device-transfer recovery actions. **Profile appearance** edits
+your bio and picture. **Delete this profile** removes
 its local database and attachments after confirmation. **Open accounts folder**
 opens the actual directory in Tracker. By default it is
 `/boot/home/config/settings/Parla/accounts`; Parla passes this explicitly to the
@@ -42,10 +51,11 @@ timestamps and delivery states appear in a smaller footer.
 
 ### Conversation media and actions
 
-- Downloaded pictures, GIFs and stickers have inline previews. Haiku's installed
-  image translators determine supported formats; animations show a still frame.
-  Double-click to open the original in its associated application. Unsupported
-  or oversized images retain the normal attachment Open / Save actions.
+- Downloaded pictures, GIFs and stickers have inline previews and a resizable
+  viewer. Haiku's installed image translators determine supported formats.
+  Animations show a still frame. The viewer can open the original externally.
+- Downloaded voice messages and audio open in a native player with play,
+  pause and stop. Playback uses Haiku's installed media decoders.
 - Previews are decoded on a worker, requested only for visible messages, and
   cached as thumbnails (64 entries, at most 320 × 240 each). Encoded files and
   translated rasters are each limited to 32 MiB for previews.
@@ -66,8 +76,8 @@ timestamps and delivery states appear in a smaller footer.
   disables inline previews. The visibility preference is saved. It explains how
   to free disk space without deleting Chatmail-owned blobs behind its back.
 
-Animated playback, sticker-pack management, and inline audio/video playback are
-not included yet. Their files can still be opened externally.
+Animated previews, sticker packs, recording, and embedded video still need
+implementation. Videos open in the native associated application.
 
 ### Polls
 
@@ -172,8 +182,8 @@ The 32-bit CI also executes the built server's P-256 arithmetic under qemu-i386
 at every permitted stack alignment, checking its results against known values.
 This exercises the actual crypto machine code without provisioning accounts;
 it does not replace a complete 32-bit Haiku runtime test.
-Webxdc, voice/video, inline media and other remaining parity work are listed
-in the porting document. Branding can change independently of the protocol.
+The [porting notes](docs/PORTING.md#remaining-parity-work) track remaining
+features and differences from desktop Parla and Powergram.
 
 GPL-3.0-or-later for the client; Chatmail core is MPL-2.0. Third-party dependency
 licenses remain applicable.

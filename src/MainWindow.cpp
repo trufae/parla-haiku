@@ -115,6 +115,11 @@ MainWindow::MainWindow(bool smokeTest)
     profile->AddSeparatorItem();
     fAccounts = new BMenu("Switch profile"); profile->AddItem(fAccounts);
     MenuItem(profile,"Profile settings…",'sett');
+    auto* appearance = new BMenu("Profile appearance"); profile->AddItem(appearance);
+    MenuItem(appearance,"Edit bio…",'bio?');
+    MenuItem(appearance,"Choose profile picture…",'pava');
+    MenuItem(appearance,"Remove profile picture",'pavr');
+    MenuItem(profile,"Save my contact card…",'pcsv');
     MenuItem(profile,"Manage relays…",'rlys');
     MenuItem(profile,"Storage and previews…",'stor');
     MenuItem(profile,"Preferences…",'pref',',');
@@ -138,6 +143,7 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(chat,"New channel…",'newb','G',B_SHIFT_KEY);
     MenuItem(chat,"Switch chat…",'qcht','K');
     MenuItem(chat,"Join invitation…",'join'); MenuItem(chat,"Copy conversation invitation",'ginv');
+    MenuItem(chat,"Open contact card…",'vopn');
     MenuItem(chat,"Show conversation invitation code…",'iqr1');
     auto* group = new BMenu("Group or channel"); chat->AddItem(group);
     MenuItem(group,"Add member…",'memb');
@@ -368,6 +374,7 @@ void MainWindow::LoadAccounts() {
         }
         if (fAccount && !ids.count(fAccount) && !fDeletingAccounts.count(fAccount)) {
             fAccount = 0; ++fChatRequest;
+            if (fMediaWindow.IsValid()) fMediaWindow.SendMessage(B_QUIT_REQUESTED);
             ResetChat(); Clear(fChats); ClearPreviews();
         }
         if (!fAccount && !fSelecting && !ids.empty()) {
@@ -494,9 +501,9 @@ void MainWindow::ChatInfo(uint32 account, uint32 chat) {
         if (timer) details += "\nDisappearing messages after " + std::to_string(timer) + " seconds";
         auto members = data.value("contactIds",Json::array());
         if (members.empty()) { ShowTextWindow(name.c_str(),details); return; }
-        Call("get_contacts_by_ids",Json::array({account,members}),[this,account,name,details,members](const Json& contacts) mutable {
+        Call("get_contacts_by_ids",Json::array({account,members}),[this,account,name,details,members,type](const Json& contacts) mutable {
             if (account != fAccount || !contacts.is_object() || contacts.contains("_rpcError")) return;
-            details += "\n\nMembers\n";
+            details += type == "Single" ? "\n\nContact\n" : "\n\nMembers\n";
             for (const auto& id : members) {
                 auto contact = contacts.value(id.dump(),Json::object());
                 auto address = String(contact,"address");
@@ -504,6 +511,10 @@ void MainWindow::ChatInfo(uint32 account, uint32 chat) {
                 details += display;
                 if (!address.empty() && address != display) details += " <" + address + ">";
                 details += "\n";
+                if (type == "Single") {
+                    auto bio = String(contact,"status");
+                    if (!bio.empty()) details += "\n" + bio + "\n";
+                }
             }
             ShowTextWindow(name.c_str(),details);
         });
@@ -1178,6 +1189,7 @@ void MainWindow::DeleteProfile(uint32 account) {
         if (fDesiredAccount == account) fDesiredAccount = 0;
         if (fAccount == account) {
             fAccount = 0; ++fChatRequest;
+            if (fMediaWindow.IsValid()) fMediaWindow.SendMessage(B_QUIT_REQUESTED);
             ResetChat(); Clear(fChats); ClearPreviews();
         }
         for (auto i = fDrafts.begin(); i != fDrafts.end();) {
@@ -1206,6 +1218,10 @@ void MainWindow::ViewAttachment(uint32 account, const Json& message) {
     uint32 id = message.value("id",0u);
     if (!account || !id) return;
     std::string path = String(message,"file");
+    if (!path.empty() && (String(message,"viewType") == "Vcard" || String(message,"fileMime") == "text/vcard")) {
+        ReviewContactCard(account,path);
+        return;
+    }
     if (!path.empty() && String(message,"viewType") == "Webxdc") {
         ReadPoll(account,id,[this,account,id,message](const Poll& poll, const Json& info) {
             if (info.empty()) { OpenAttachment(message); return; }
@@ -1232,6 +1248,30 @@ void MainWindow::ViewAttachment(uint32 account, const Json& message) {
     if (item.HasAudio()) viewer = new AudioWindow(path,String(message,"fileName","Audio"),BMessenger(this),open);
     else viewer = new ImageWindow(path,String(message,"fileName","Image"),BMessenger(this),open);
     fMediaWindow = BMessenger(viewer);
+}
+void MainWindow::ReviewContactCard(uint32 account, const std::string& path) {
+    constexpr off_t limit = 4 * 1024 * 1024;
+    BFile file(path.c_str(),B_READ_ONLY);
+    off_t size;
+    if (file.InitCheck() != B_OK || file.GetSize(&size) != B_OK || size <= 0 || size > limit) {
+        ShowError("Choose a contact card smaller than 4 MiB"); return;
+    }
+    Call("parse_vcard",Json::array({path}),[this,account,path](const Json& contacts) {
+        if (account != fAccount || !contacts.is_array()) return;
+        if (contacts.empty()) { fStatus->SetText("No contacts found in this card"); return; }
+        bool importable = false;
+        std::string details;
+        for (const auto& contact : contacts) {
+            std::string name = String(contact,"displayName","Contact"), address = String(contact,"addr");
+            details += name + "\n";
+            if (!address.empty()) { details += address + "\n"; importable = true; }
+            if (!String(contact,"key").empty()) details += "Contains a public encryption key\n";
+            details += "\n";
+        }
+        BMessage import('vimc');
+        import.AddUInt32("account",account); import.AddString("path",path.c_str());
+        ShowTextWindow("Contact card",details,"Import contacts",importable && account ? &import : nullptr,BMessenger(this));
+    });
 }
 
 void MainWindow::ReadPoll(uint32 account, uint32 id, std::function<void(const Poll&,const Json&)> callback) {
@@ -1536,6 +1576,93 @@ void MainWindow::MessageReceived(BMessage* message) try {
         break;
     case 'crpr': case 'crml': case 'crlk': CreateProfile(*message); break;
     case 'sett': ProfileSettings(account); break;
+    case 'bio?':
+        if (account) Call("get_config",Json::array({account,"selfstatus"}),[this,account](const Json& value) {
+            if (account == fAccount && (value.is_string() || value.is_null()))
+                Form("Edit profile bio","Your contacts can see this text.",{{"Bio:",value.is_string() ? value.get<std::string>() : ""}},
+                    'biok',"Save");
+        });
+        break;
+    case 'biok':
+        if (account && !fDeletingAccounts.count(account))
+            Call("set_config",Json::array({account,"selfstatus",Field(*message,"field0")}),[this,account](const Json& result) {
+                if (result.is_null() && account == fAccount) fStatus->SetText("Profile bio saved");
+            });
+        break;
+    case 'pava': case 'vopn': {
+        if (!account) break;
+        BMessage result(message->what == 'pava' ? 'paok' : 'vrok');
+        result.AddUInt32("account",account);
+        BMessenger target(this);
+        fPanel = std::make_unique<BFilePanel>(B_OPEN_PANEL,&target,nullptr,B_FILE_NODE,false,&result);
+        fPanel->Show();
+        break;
+    }
+    case 'paok': case 'pavr': {
+        if (!account || fDeletingAccounts.count(account)) break;
+        Json photo;
+        if (message->what == 'paok') {
+            entry_ref ref; BPath path;
+            if (message->FindRef("refs",&ref) != B_OK) break;
+            BEntry entry(&ref,true);
+            if (!entry.IsFile() || entry.GetPath(&path) != B_OK) { ShowError("Choose an image file"); break; }
+            photo = path.Path();
+        }
+        Call("set_config",Json::array({account,"selfavatar",photo}),[this,account](const Json& result) {
+            if (result.is_null() && account == fAccount) {
+                fStatus->SetText("Profile picture updated"); RefreshChats();
+            }
+        });
+        break;
+    }
+    case 'vrok': {
+        entry_ref ref; BPath path;
+        if (account == fAccount && message->FindRef("refs",&ref) == B_OK) {
+            BEntry entry(&ref,true);
+            if (entry.IsFile() && entry.GetPath(&path) == B_OK) ReviewContactCard(account,path.Path());
+        }
+        break;
+    }
+    case 'vimc': {
+        const char* path = Field(*message,"path");
+        if (!account || account != fAccount || !*path) break;
+        BFile file(path,B_READ_ONLY);
+        off_t size;
+        if (file.InitCheck() != B_OK || file.GetSize(&size) != B_OK || size <= 0 || size > 4 * 1024 * 1024) {
+            ShowError("The contact card is unavailable"); break;
+        }
+        Call("import_vcard",Json::array({account,path}),[this,account](const Json& ids) {
+            if (!ids.is_array() || account != fAccount) return;
+            fStatus->SetText(ids.empty() ? "No contacts imported" : "Contacts imported");
+        });
+        break;
+    }
+    case 'pcsv': {
+        if (!account) break;
+        BMessage result('pcok');
+        result.AddUInt32("account",account);
+        BMessenger target(this);
+        fPanel = std::make_unique<BFilePanel>(B_SAVE_PANEL,&target,nullptr,B_FILE_NODE,false,&result);
+        fPanel->SetSaveText("My contact.vcf"); fPanel->Show();
+        break;
+    }
+    case 'pcok': {
+        entry_ref directory; BPath path;
+        std::string name = Field(*message,"name");
+        if (!account || name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos
+            || message->FindRef("directory",&directory) != B_OK || BEntry(&directory).GetPath(&path) != B_OK
+            || path.Append(name.c_str()) != B_OK) break;
+        Call("make_vcard",Json::array({account,Json::array({1})}),[this,path](const Json& data) {
+            if (!data.is_string()) return;
+            const auto& text = data.get_ref<const std::string&>();
+            BFile file(path.Path(),B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+            if (file.InitCheck() != B_OK || file.Write(text.data(),text.size()) != ssize_t(text.size())) {
+                ShowError("Could not save your contact card"); return;
+            }
+            fStatus->SetText("Contact card saved");
+        });
+        break;
+    }
     case 'rlys': Relays(account); break;
     case 'rlad': {
         BMessage result('rlok'); result.AddUInt32("account",account);

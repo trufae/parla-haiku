@@ -43,6 +43,13 @@ with tempfile.TemporaryDirectory(prefix="parla-core-") as directory:
         call("set_config", account, "displayname", "Haiku 日本語")
         call("set_config", account, "addr", "haiku@example.org")
         assert call("get_config", account, "displayname") == "Haiku 日本語"
+        call("set_config", account, "selfstatus", "Native Haiku profile")
+        assert call("get_config", account, "selfstatus") == "Native Haiku profile"
+        card = os.path.join(directory, "contact.vcf")
+        with open(card, "w") as output:
+            output.write("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Test contact\r\nEMAIL:card@example.org\r\nEND:VCARD\r\n")
+        assert call("parse_vcard", card)[0]["addr"] == "card@example.org"
+        assert call("import_vcard", account, card)
         contact = call("create_contact", account, "recipient@example.org", "Recipient")
         assert any(person["id"] == contact for person in call("get_contacts", account, 4, None))
         chat = call("create_chat_by_contact_id", account, contact)

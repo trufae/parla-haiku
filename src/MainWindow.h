@@ -68,6 +68,7 @@ private:
     void CreateProfile(const BMessage& message);
     void OpenAttachment(const Json& message);
     void ViewAttachment(uint32 account, const Json& message);
+    void ReviewContactCard(uint32 account, const std::string& path);
     void ReadPoll(uint32 account, uint32 message, std::function<void(const Poll&,const Json&)> callback);
     void ShowPoll(uint32 account, uint32 message);
     void SendPoll(uint32 account, uint32 chat, uint32 quote, const std::string& payload);

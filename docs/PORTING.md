@@ -2,8 +2,8 @@
 
 ## Build design
 
-The UI is C++17 using only the Haiku Application, Interface, Storage and
-Notification kits. CMake builds the UI; Cargo builds the actual upstream
+The C++17 UI uses Haiku's Application, Interface, Storage, Translation and
+Game kits, plus native notifications. CMake builds the UI. Cargo builds the upstream
 Chatmail RPC server. The executable and server live together under
 `/boot/system/apps/Parla/`; the Deskbar entry launches the GUI directly.
 
@@ -32,7 +32,9 @@ System root certificates come from Haiku's `ca_root_certificates` package;
 - Message reads are acknowledged only while the window is active and a full row
   is in the viewport. Oversized rows are not automatically marked read.
 - Draft text, attachments and replies are retained locally across navigation and
-  quit. Profile and message data remain owned by Chatmail.
+  quit. A batch of attachments is queued in order. Each successful reply from
+  core removes that file from the draft, with the caption and reply applied to
+  the first file. Profile and message data remain owned by Chatmail.
 - Attachments open only on an explicit user action with confirmation.
 - Notifications omit message bodies. No web content or remote images execute.
 
@@ -59,12 +61,19 @@ publishing a stable release. No real user account is used by CI.
 
 ## Remaining parity work
 
-This first native implementation focuses on messaging. Parla's Webxdc sandbox,
-voice/video capture and calls, inline media playback, sticker management,
-location sharing, rich message search, multiple relay administration, encrypted
-local vault and translations are not implemented here. Attachments can be saved
-and opened with native Haiku applications. The upstream core is retained rather
-than replacing protocol functionality with mocks or unencrypted shortcuts.
+The Haiku client shares Chatmail's messaging protocol with desktop Parla.
+Powergram is a Telegram client. Its native interaction patterns are relevant
+even where its service has different capabilities. [Powergram feature list](https://github.com/idumych/Powergram#what-works)
+
+| Workflow | Haiku implementation and remaining work |
+| --- | --- |
+| Chat navigation | Native split view, quick switcher, history search, quoted-message jumps, pinned messages, and earlier/newer pages. Adaptive single-pane navigation and chat folders are still open. |
+| Messages | Reply, edit, react, forward, save for later, and delete for everyone when eligible. Markdown display, inline text selection, drag-to-forward, multi-message actions, and scheduled sending are still open. |
+| Media | Inline still images, an image viewer, an audio player, and a shared media browser. Video opens externally. Recording, animated stickers, editable sticker packs, and voice transcription are still open. |
+| Contacts and groups | Contact selection, vCard review and import, profile card export, group management, channels, QR invitations, and disappearing-message timers. Location sharing and group mentions are still open. |
+| Polls and apps | Native Digues polls and quizzes. General Webxdc execution needs a Haiku sandbox and runtime. |
+| Desktop integration | Native notifications, menus, theme colors and fonts, Tracker panels, and local draft saving. A Deskbar unread indicator, translated interface, and desktop Parla's encrypted ZIP vault remain open. |
+| Calls and service features | Calling is still open. Telegram phone login, usernames, forum topics, presence, and server-side scheduling would require service features outside this Chatmail client. |
 
 Branding is provisional. Update `src/Branding.h` and `data/Parla.rdef` together;
 keep the settings folder ID stable to preserve existing profiles.

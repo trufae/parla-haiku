@@ -20,7 +20,8 @@ std::string String(const Json& value, const char* key, const std::string& fallba
     auto i = value.find(key);
     return i != value.end() && i->is_string() ? i->get<std::string>() : fallback;
 }
-void ShowTextWindow(const char* title, const std::string& text) {
+void ShowTextWindow(const char* title, const std::string& text, const char* actionLabel,
+    const BMessage* action, BMessenger target) {
     auto* window = new BWindow(BRect(0,0,490,320),title,B_TITLED_WINDOW,
         B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE);
     auto* body = new BTextView("details",B_WILL_DRAW | B_NAVIGABLE);
@@ -28,9 +29,14 @@ void ShowTextWindow(const char* title, const std::string& text) {
     body->SetText(text.c_str());
     body->SetExplicitMinSize(BSize(300,130));
     auto* close = new BButton("close","Close",new BMessage(B_QUIT_REQUESTED));
-    BLayoutBuilder::Group<>(window,B_VERTICAL).SetInsets(B_USE_WINDOW_SPACING)
-        .Add(new BScrollView("detailsScroll",body,0,false,true),1)
-        .AddGroup(B_HORIZONTAL).AddGlue().Add(close).End();
+    auto layout = BLayoutBuilder::Group<>(window,B_VERTICAL).SetInsets(B_USE_WINDOW_SPACING)
+        .Add(new BScrollView("detailsScroll",body,0,false,true),1);
+    auto buttons = layout.AddGroup(B_HORIZONTAL);
+    if (action) {
+        auto* button = new BButton("action",actionLabel,new BMessage(*action));
+        button->SetTarget(target); buttons.Add(button);
+    }
+    buttons.AddGlue().Add(close);
     window->SetDefaultButton(close);
     window->CenterOnScreen();
     window->Show();
@@ -371,6 +377,7 @@ void MessageList::ShowActions(int32 index, BPoint point) {
     if (!String(data,"file").empty()) {
         if (row->HasPreview()) add("Preview image…",'view');
         else if (row->HasAudio()) add("Play audio…",'view');
+        else if (String(data,"viewType") == "Vcard") add("Read contact card…",'view');
         else if (String(data,"viewType") == "Webxdc") add("Open shared app…",'view');
         add("Open attachment externally…",'open');
         add("Save attachment…",'save');

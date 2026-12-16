@@ -67,7 +67,8 @@ private:
     std::vector<BTextControl*> fFields;
 };
 std::string String(const Json& value, const char* key, const std::string& fallback = "");
-void ShowTextWindow(const char* title, const std::string& text);
+void ShowTextWindow(const char* title, const std::string& text, const char* actionLabel = nullptr,
+    const BMessage* action = nullptr, BMessenger target = BMessenger());
 void ShowInvitationWindow(const char* title, InvitationQr qr, const std::string& link, BMessenger target);
 
 class ChatItem : public BListItem {
