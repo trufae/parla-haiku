@@ -34,6 +34,46 @@ void ShowTextWindow(const char* title, const std::string& text) {
     window->CenterOnScreen();
     window->Show();
 }
+namespace {
+class QrView : public BView {
+public:
+    explicit QrView(InvitationQr qr)
+        : BView("invitationCode",B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE), fQr(std::move(qr)) {
+        SetViewColor(255,255,255);
+        const float minimum = std::max(200,2 * (fQr.size + 8));
+        SetExplicitMinSize(BSize(minimum,minimum));
+    }
+    void Draw(BRect) override {
+        BRect bounds = Bounds();
+        int side = std::min(int(bounds.Width()) + 1,int(bounds.Height()) + 1);
+        int unit = std::max(1,side / (fQr.size + 8));
+        int left = (int(bounds.Width()) + 1 - unit * fQr.size) / 2;
+        int top = (int(bounds.Height()) + 1 - unit * fQr.size) / 2;
+        SetHighColor(0,0,0);
+        for (auto [x,y] : fQr.modules)
+            FillRect(BRect(left + x * unit,top + y * unit,left + (x + 1) * unit - 1,top + (y + 1) * unit - 1));
+    }
+private:
+    InvitationQr fQr;
+};
+}
+
+void ShowInvitationWindow(const char* title, InvitationQr qr, const std::string& link, BMessenger target) {
+    auto* window = new BWindow(BRect(0,0,400,440),title,B_TITLED_WINDOW,
+        B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE);
+    auto* copyLink = new BMessage('iqcp');
+    copyLink->AddString("invitation",link.c_str());
+    auto* copy = new BButton("copyInvitation","Copy invitation link",copyLink);
+    copy->SetTarget(target);
+    auto layout = BLayoutBuilder::Group<>(window,B_VERTICAL).SetInsets(B_USE_WINDOW_SPACING);
+    layout.Add(new BStringView("invitationHelp",qr.size
+        ? "Scan this code in Parla or Delta Chat." : "Use the invitation link to connect."));
+    if (qr.size) layout.Add(new QrView(std::move(qr)),1);
+    layout.AddGroup(B_HORIZONTAL).Add(copy).AddGlue()
+        .Add(new BButton("close","Close",new BMessage(B_QUIT_REQUESTED))).End();
+    window->CenterOnScreen(); window->Show();
+}
+
 Composer::Composer() : BTextView("message", B_WILL_DRAW | B_NAVIGABLE | B_FRAME_EVENTS) {
     SetWordWrap(true); SetViewUIColor(B_DOCUMENT_BACKGROUND_COLOR);
     SetLowUIColor(B_DOCUMENT_BACKGROUND_COLOR);

@@ -1,5 +1,6 @@
 #pragma once
 #include "RpcTransport.h"
+#include "InvitationQr.h"
 #include <ListView.h>
 #include <StringItem.h>
 #include <TextView.h>
@@ -61,6 +62,7 @@ private:
 };
 std::string String(const Json& value, const char* key, const std::string& fallback = "");
 void ShowTextWindow(const char* title, const std::string& text);
+void ShowInvitationWindow(const char* title, InvitationQr qr, const std::string& link, BMessenger target);
 
 class ChatItem : public BListItem {
 public:

@@ -98,6 +98,7 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(profile,"Delete this profile…",'rmcf');
     MenuItem(profile,"Open accounts folder",'adir');
     MenuItem(profile,"Copy my invitation",'invt');
+    MenuItem(profile,"Show my invitation code…",'iqr0');
     profile->AddSeparatorItem();
     MenuItem(profile,"Import backup…",'impt'); MenuItem(profile,"Export backup…",'expt');
     profile->AddSeparatorItem();
@@ -113,6 +114,7 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(chat,"New channel…",'newb','G',B_SHIFT_KEY);
     MenuItem(chat,"Switch chat…",'qcht','K');
     MenuItem(chat,"Join invitation…",'join'); MenuItem(chat,"Copy conversation invitation",'ginv');
+    MenuItem(chat,"Show conversation invitation code…",'iqr1');
     auto* group = new BMenu("Group or channel"); chat->AddItem(group);
     MenuItem(group,"Add member…",'memb');
     MenuItem(group,"Remove member…",'remm');
@@ -1425,9 +1427,26 @@ void MainWindow::MessageReceived(BMessage* message) try {
             if (account == fAccount && id.is_number()) { SelectChat(id.get<uint32>()); RefreshChats(); }
         },120); break;
     case 'invt': case 'ginv':
-        if (fAccount) Call("get_chat_securejoin_qr_code",Json::array({fAccount,message->what == 'ginv' ? Json(fChat) : Json()}),
+        if (fAccount && (message->what == 'invt' || fChat))
+            Call("get_chat_securejoin_qr_code",Json::array({fAccount,message->what == 'ginv' ? Json(fChat) : Json()}),
             [this](const Json& qr) { if (qr.is_string()) { Copy(qr.get<std::string>()); fStatus->SetText("Invitation copied to clipboard"); } });
         break;
+    case 'iqr0': case 'iqr1': {
+        bool conversation = message->what == 'iqr1';
+        if (!account || (conversation && !chat)) break;
+        Call("get_chat_securejoin_qr_code",Json::array({account,conversation ? Json(chat) : Json()}),
+            [this,account,conversation](const Json& link) {
+                if (account != fAccount || !link.is_string()) return;
+                Call("create_qr_svg",Json::array({link}),[this,account,conversation,link](const Json& svg) {
+                    if (account != fAccount) return;
+                    auto qr = svg.is_string() ? ReadInvitationQr(svg.get_ref<const std::string&>()) : InvitationQr();
+                    ShowInvitationWindow(conversation ? "Conversation invitation" : "My invitation",
+                        std::move(qr),link.get<std::string>(),BMessenger(this));
+                });
+            });
+        break;
+    }
+    case 'iqcp': Copy(Field(*message,"invitation")); fStatus->SetText("Invitation copied to clipboard"); break;
     case 'memb': case 'remm': case 'rnch': case 'lvgr': case 'ephr':
         GroupAction(account,chat,message->what); break;
     case 'rmmb': {
