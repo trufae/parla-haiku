@@ -1998,7 +1998,8 @@ void MainWindow::MessageReceived(BMessage* message) try {
         if (selectedId && !String(selected,"text").empty()) ShowTextWindow("Message text",String(selected,"text"));
         break;
     case 'hurl': {
-        BUrl url(Field(*message,"url"));
+        BUrl url;
+        url = Field(*message,"url");
         if (url.IsValid() && url.HasHost() && (url.Protocol() == "https" || url.Protocol() == "http"))
             if (url.OpenWithPreferredApplication(false) != B_OK) ShowError("Could not open this link");
         break;

@@ -1,0 +1,75 @@
+name: Linux AppImage
+on:
+  push:
+    paths-ignore: ["README.md", "docs/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-appimage-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      HOKKU_REVISION: d0dee0c805fcf24d47dfd49460f300bbc6a5e33c
+      CARGO_TARGET_DIR: ${{ github.workspace }}/build-linux/core
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Linux build and smoke-test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build meson flex bison curl file pkg-config perl \
+            libcairo2-dev libpng-dev libjpeg-dev libwebp-dev libtiff-dev zlib1g-dev libicu-dev \
+            libpango1.0-dev libpixman-1-dev libfontconfig1-dev libglib2.0-dev libx11-dev \
+            libx11-xcb-dev libxcursor-dev libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev wayland-protocols libfuse3-dev desktop-file-utils patchelf squashfs-tools \
+            fonts-noto-core fonts-noto-color-emoji xvfb xauth weston
+      - uses: actions/cache@v4
+        id: hokku-cache
+        with:
+          path: build-linux/hokku-stage.tar
+          key: hokku-noble-x86_64-${{ env.HOKKU_REVISION }}-${{ hashFiles('.github/workflows/linux.yml') }}
+      - uses: actions/checkout@v4
+        if: steps.hokku-cache.outputs.cache-hit != 'true'
+        with:
+          repository: idumych/hokku
+          ref: ${{ env.HOKKU_REVISION }}
+          path: build-linux/hokku-src
+          persist-credentials: false
+      - name: Build the Hokku SDK and display backends
+        if: steps.hokku-cache.outputs.cache-hit != 'true'
+        run: |
+          meson setup build-linux/hokku-build build-linux/hokku-src --prefix=/usr --libdir=lib \
+            --buildtype=release -Denable_apps=false -Denable_unit_test_compile=false -Dlabwc_hokku=disabled
+          meson compile -C build-linux/hokku-build
+          DESTDIR="$PWD/build-linux/hokku-stage" meson install -C build-linux/hokku-build --no-rebuild
+          cp build-linux/hokku-src/License.md build-linux/hokku-stage/License.md
+          # Hokku stores MIME metadata in extended attributes.
+          tar --xattrs -cf build-linux/hokku-stage.tar -C build-linux hokku-stage
+      - name: Restore the cached SDK and its MIME metadata
+        if: steps.hokku-cache.outputs.cache-hit == 'true'
+        run: tar --xattrs -xf build-linux/hokku-stage.tar -C build-linux
+      - name: Install Rust
+        run: rustup toolchain install 1.94.1 --profile minimal
+      - name: Build and verify the pinned Linux Chatmail core
+        run: |
+          cargo +1.94.1 build --manifest-path subprojects/chatmail-core/Cargo.toml --release --locked -p deltachat-rpc-server
+          python3 tests/core_smoke.py build-linux/core/release/deltachat-rpc-server
+          python3 tests/core_network.py build-linux/core/release/deltachat-rpc-server
+      - name: Build and test the self-contained AppImage
+        run: |
+          bash scripts/package-appimage.sh build-linux/hokku-stage/usr build-linux/core/release/deltachat-rpc-server \
+            subprojects/chatmail-core/LICENSE build-linux/hokku-stage/License.md
+          bash scripts/test-appimage.sh dist/Parla-*-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parla-linux-x86_64
+          path: dist/Parla-*-x86_64.AppImage
+          if-no-files-found: error

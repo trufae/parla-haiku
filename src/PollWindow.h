@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Poll.h"
+#include "ChatPoll.h"
 #include <Messenger.h>
 #include <Window.h>
 

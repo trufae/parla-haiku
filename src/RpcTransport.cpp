@@ -25,6 +25,9 @@ RpcTransport::~RpcTransport() { Stop(); }
 void RpcTransport::Start(const std::string& executable, const std::string& accounts, Receiver receiver) {
     Stop();
     fDiagnostics.clear(); fNewDiagnostics.clear();
+    // Some posix_spawn implementations report an exec failure only in the child.
+    if (access(executable.c_str(), X_OK) != 0)
+        throw std::runtime_error("Cannot start Chatmail: " + std::string(strerror(errno)));
     signal(SIGPIPE, SIG_IGN);
     int in[2] = {-1,-1}, out[2] = {-1,-1}, err[2] = {-1,-1};
     try {

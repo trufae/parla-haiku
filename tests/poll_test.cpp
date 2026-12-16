@@ -1,4 +1,4 @@
-#include "Poll.h"
+#include "ChatPoll.h"
 #include <iostream>
 
 int main()

@@ -3,7 +3,7 @@
 #include "Widgets.h"
 #include "MediaPreview.h"
 #include "ConversationHistory.h"
-#include "Poll.h"
+#include "ChatPoll.h"
 #include <Button.h>
 #include <FilePanel.h>
 #include <MenuField.h>

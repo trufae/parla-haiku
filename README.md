@@ -109,6 +109,7 @@ The [Actions workflows](https://github.com/trufae/parla-haiku/actions) produce:
 | --- | --- | --- |
 | `x86_64` | Cross-built core; native GUI build and runtime tests in Haiku R1/beta6 | `parla-haiku-x86_64` |
 | `x86` (32-bit) | Linux cross-compiler, Haiku hybrid ABI, modern GCC | `parla-haiku-x86` |
+| Linux `x86_64` | Ubuntu 24.04, Hokku, X11 and Wayland smoke tests | `parla-linux-x86_64` |
 
 Download an artifact from a **successful** run, unzip it, and open the `.hpkg`
 in Haiku to install it. The application is added to **Deskbar → Applications → Parla**. The 32-bit build
@@ -116,6 +117,19 @@ uses the modern `x86` secondary ABI; it is not a GCC 2 / BeOS binary.
 Its package is named `parla_x86` and declares `architecture x86_gcc2`, matching
 the host OS. The `haiku_x86` dependency supplies its secondary ABI runtime.
 Cross-compilation alone does not verify execution on a 32-bit Haiku system.
+
+The Linux artifact is `Parla-<version>-x86_64.AppImage`. It includes the
+Hokku libraries, image translators, fonts, Digues poll and pinned Chatmail RPC
+server. It targets x86-64 Linux desktops with glibc 2.39 or newer and uses the
+host's display server and certificate trust store. Mark the AppImage
+executable to run it. Set `APPIMAGE_EXTRACT_AND_RUN=1` on systems without FUSE.
+Hokku's Linux backend currently lacks drag-and-drop from other applications,
+video decoding and Opus playback.
+
+The release publisher includes the tested AppImage and its checksum alongside
+the Haiku packages. For the next release, set `runs.linux_x86_64` in
+`docs/releases/publish.json` to the successful `Linux AppImage` workflow run at
+the release's tested revision.
 
 ## Build the GUI on 64-bit Haiku
 

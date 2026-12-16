@@ -366,7 +366,8 @@ void MessageList::ShowActions(int32 index, BPoint point) {
             auto url = body.substr(start,end - start);
             start = end;
             while (!url.empty() && std::string_view(".,;:!?)]}").find(url.back()) != std::string_view::npos) url.pop_back();
-            BUrl address(url.c_str());
+            BUrl address;
+            address = url.c_str();
             if (!address.IsValid() || !address.HasHost()) continue;
             auto* open = new BMessage('hurl'); open->AddString("url",url.c_str());
             BString label(url.c_str());
