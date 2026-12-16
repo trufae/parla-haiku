@@ -3,6 +3,7 @@
 #include "Widgets.h"
 #include "MediaPreview.h"
 #include "ConversationHistory.h"
+#include "Poll.h"
 #include <Button.h>
 #include <FilePanel.h>
 #include <MenuField.h>
@@ -67,6 +68,11 @@ private:
     void CreateProfile(const BMessage& message);
     void OpenAttachment(const Json& message);
     void ViewAttachment(uint32 account, const Json& message);
+    void ReadPoll(uint32 account, uint32 message, std::function<void(const Poll&,const Json&)> callback);
+    void ShowPoll(uint32 account, uint32 message);
+    void SendPoll(uint32 account, uint32 chat, uint32 quote, const std::string& payload);
+    void ApplyPollAction(uint32 account, uint32 message, uint32 action, uint32 choices);
+    std::string PollVoter(uint32 account, uint32 message, const Poll& poll, const Json& info);
     void MarkVisible();
     Json SelectedMessage() const;
     void SetComposeEnabled(bool enabled);
@@ -115,6 +121,7 @@ private:
     std::string fSettings;
     std::string fLastError, fLog, fAccountsPath, fStartup;
     std::set<uint32> fSetupAccounts, fRelayPending;
+    std::set<std::pair<uint32,uint32>> fPollPending;
     BMessenger fDiagnosticsWindow, fMediaWindow;
     bool fLogChanged = false;
     std::vector<std::string> fSecrets;

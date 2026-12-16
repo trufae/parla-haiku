@@ -151,13 +151,21 @@ def main():
             call('delete_messages_for_all',account,[message])
             assert message not in call('get_message_ids',account,chat,False,False)
             assert forwarded in call('get_message_ids',account,notes,False,False)
+            bundle = os.path.abspath(os.path.join(os.path.dirname(__file__),'../data/digues-poll-1.0.0.xdc'))
+            poll = call('send_msg',account,chat,dict(file=bundle,viewtype='Webxdc'))
+            info = call('get_webxdc_info',account,poll)
+            assert info['sourceCodeUrl'] == 'https://digues.me/apps/poll' and info['isAppSender']
+            payload = dict(v=1,t='create',q='Lunch?',opts=[dict(id='o1',text='Soup'),dict(id='o2',text='Rice')],
+                anon=True,multi=False,quiz=False,creator=info['selfAddr'])
+            call('send_webxdc_status_update',account,poll,json.dumps(dict(payload=payload,document='Lunch?',summary='0 votes')),'')
+            assert json.loads(call('get_webxdc_status_updates',account,poll,0))[0]['payload'] == payload
             # Deleting an active scheduler must release it and leave other profiles usable.
             call('remove_account',account)
             call('select_account',other)
             assert [a['id'] for a in call('get_all_accounts')] == [other]
             call('set_config',other,'displayname','Still responsive')
             assert call('get_config',other,'displayname') == 'Still responsive'
-            print('core network: SMTP/IMAP, retry, pins, forwarding, groups, timers and profile deletion OK')
+            print('core network: SMTP/IMAP, retry, pins, forwarding, groups, timers, polls and profile deletion OK')
         except BaseException:
             stderr.flush(); stderr.seek(0); print(stderr.read()[-12000:],file=sys.stderr); raise
         finally:

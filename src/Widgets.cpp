@@ -371,6 +371,7 @@ void MessageList::ShowActions(int32 index, BPoint point) {
     if (!String(data,"file").empty()) {
         if (row->HasPreview()) add("Preview image…",'view');
         else if (row->HasAudio()) add("Play audio…",'view');
+        else if (String(data,"viewType") == "Webxdc") add("Open shared app…",'view');
         add("Open attachment externally…",'open');
         add("Save attachment…",'save');
     }

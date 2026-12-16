@@ -69,6 +69,19 @@ timestamps and delivery states appear in a smaller footer.
 Animated playback, sticker-pack management, and inline audio/video playback are
 not included yet. Their files can still be opened externally.
 
+### Polls
+
+Choose **Message → New poll** to create a single-answer poll, a multiple-answer
+poll, or a quiz. Open the poll message to vote, retract a vote, or view results.
+Use **Refresh** in the poll window to fetch new votes. The creator can stop the
+poll and publish final results.
+
+Polls exchange the same status updates as Parla desktop and
+[Digues Poll 1.0.0](https://github.com/mguellsegarra/digues/tree/8df76f625d55c36a5f3a10dbbf13e43f64695579/app-catalogue/apps/digues-poll).
+The bundled GPL-3.0-or-later archive lets recipients vote in compatible Webxdc
+clients. Parla for Haiku renders the poll natively. Anonymous ballots use a
+local, per-poll identifier and omit the voter's display name from the ballot.
+
 ## Packages and architectures
 
 Download the [0.1.5 preview](https://github.com/trufae/parla-haiku/releases/tag/v0.1.5)

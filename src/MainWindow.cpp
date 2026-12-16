@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "AudioWindow.h"
+#include "PollWindow.h"
 #include "Branding.h"
 #include <Alert.h>
 #include <Application.h>
@@ -20,6 +21,7 @@
 #include <StringItem.h>
 #include <Url.h>
 #include <fstream>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <cstdio>
@@ -166,6 +168,7 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(message,"Pin / unpin message",'mpin');
     MenuItem(message,"Insert emoji…",'emoj','E');
     MenuItem(message,"Attach sticker…",'astk'); MenuItem(message,"Copy text",'copy');
+    MenuItem(message,"New poll…",'poll');
     MenuItem(message,"Read message text…",'txt!');
     MenuItem(message,"Edit…",'edit'); MenuItem(message,"React…",'reac');
     MenuItem(message,"Download attachment",'down');
@@ -1203,6 +1206,16 @@ void MainWindow::ViewAttachment(uint32 account, const Json& message) {
     uint32 id = message.value("id",0u);
     if (!account || !id) return;
     std::string path = String(message,"file");
+    if (!path.empty() && String(message,"viewType") == "Webxdc") {
+        ReadPoll(account,id,[this,account,id,message](const Poll& poll, const Json& info) {
+            if (info.empty()) { OpenAttachment(message); return; }
+            if (!poll.Ready()) { fStatus->SetText("Waiting for the poll question"); return; }
+            auto voter = PollVoter(account,id,poll,info);
+            BMessage open('polv'); open.AddUInt32("account",account); open.AddUInt32("message",id);
+            new PollWindow(poll,voter,poll.CanClose(String(info,"selfAddr"),info.value("isAppSender",false)),BMessenger(this),open);
+        });
+        return;
+    }
     MessageItem item(message);
     if (!item.HasPreview() && !item.HasAudio()) {
         if (!path.empty()) OpenAttachment(message);
@@ -1219,6 +1232,121 @@ void MainWindow::ViewAttachment(uint32 account, const Json& message) {
     if (item.HasAudio()) viewer = new AudioWindow(path,String(message,"fileName","Audio"),BMessenger(this),open);
     else viewer = new ImageWindow(path,String(message,"fileName","Image"),BMessenger(this),open);
     fMediaWindow = BMessenger(viewer);
+}
+
+void MainWindow::ReadPoll(uint32 account, uint32 id, std::function<void(const Poll&,const Json&)> callback) {
+    Call("get_webxdc_info",Json::array({account,id}),[this,account,id,callback](const Json& info) {
+        if (account != fAccount || !info.is_object() || info.contains("_rpcError")) return;
+        if (String(info,"sourceCodeUrl") != kPollSource) { callback(Poll(),Json::object()); return; }
+        Call("get_webxdc_status_updates",Json::array({account,id,0}),[this,account,info,callback](const Json& rows) {
+            if (account != fAccount || !rows.is_string()) return;
+            auto updates = Json::parse(rows.get_ref<const std::string&>(),nullptr,false);
+            callback(Poll::Read(updates),info);
+        });
+    });
+}
+
+std::string MainWindow::PollVoter(uint32 account, uint32 id, const Poll& poll, const Json& info) {
+    if (!poll.anonymous) return String(info,"selfAddr");
+    std::string path = fSettings + "/poll-" + std::to_string(account) + "-" + std::to_string(id);
+    auto read = [&]() {
+        std::ifstream file(path);
+        std::string value;
+        file >> value;
+        return value.size() == 34 && value.compare(0,2,"a:") == 0
+            && value.find_first_not_of("0123456789abcdef",2) == std::string::npos ? value : "";
+    };
+    auto voter = read();
+    if (!voter.empty()) return voter;
+    unsigned char bytes[16];
+    if (getentropy(bytes,sizeof bytes) == 0) {
+        int file = open(path.c_str(),O_WRONLY | O_CREAT | O_EXCL,0600);
+        if (file >= 0) {
+            static constexpr char hex[] = "0123456789abcdef";
+            voter = "a:";
+            for (auto byte : bytes) { voter += hex[byte >> 4]; voter += hex[byte & 15]; }
+            auto count = write(file,voter.data(),voter.size());
+            close(file);
+            if (count == ssize_t(voter.size())) return voter;
+            unlink(path.c_str());
+        } else if (auto existing = read(); !existing.empty()) return existing;
+    }
+    fStatus->SetText("Could not save an anonymous voting ID");
+    return "";
+}
+
+void MainWindow::ShowPoll(uint32 account, uint32 id) {
+    ReadPoll(account,id,[this,account,id](const Poll& poll, const Json& info) {
+        if (!poll.Ready()) { fStatus->SetText("Poll question unavailable"); return; }
+        auto voter = PollVoter(account,id,poll,info);
+        BMessage open('polv'); open.AddUInt32("account",account); open.AddUInt32("message",id);
+        new PollWindow(poll,voter,poll.CanClose(String(info,"selfAddr"),info.value("isAppSender",false)),BMessenger(this),open);
+    });
+}
+
+void MainWindow::SendPoll(uint32 account, uint32 chat, uint32 quote, const std::string& payload) {
+    if (!account || account != fAccount || !chat || !fReady || fSending) return;
+    auto update = Json::parse(payload,nullptr,false);
+    if (!update.is_object() || !update.contains("payload") || !update["payload"].is_object()) return;
+    app_info app;
+    BPath path;
+    if (be_app->GetAppInfo(&app) != B_OK || path.SetTo(&app.ref) != B_OK || path.GetParent(&path) != B_OK
+        || path.Append(kPollFile) != B_OK || !BEntry(path.Path()).IsFile()) {
+        ShowError("The bundled poll attachment is unavailable"); return;
+    }
+    Json data = {{"file",path.Path()},{"viewtype","Webxdc"}};
+    if (quote) data["quotedMessageId"] = quote;
+    fSending = true; SetComposeEnabled(fCanSend);
+    Call("send_msg",Json::array({account,chat,data}),[this,account,chat,update](const Json& message) {
+        if (!message.is_number_unsigned()) { FinishSend(account,chat); return; }
+        Call("get_webxdc_info",Json::array({account,message}),[this,account,chat,message,update](const Json& info) mutable {
+            auto identity = String(info,"selfAddr");
+            if (identity.empty() || String(info,"sourceCodeUrl") != kPollSource) {
+                fStatus->SetText("The poll attachment was sent before its question could be added");
+                FinishSend(account,chat); return;
+            }
+            update["payload"]["creator"] = identity;
+            Call("send_webxdc_status_update",Json::array({account,message,update.dump(),""}),
+                [this,account,chat](const Json& result) {
+                    if (result.is_null()) fStatus->SetText("Poll sent");
+                    else fStatus->SetText("The poll attachment was sent before its question could be added");
+                    FinishSend(account,chat);
+                });
+        });
+    });
+}
+
+void MainWindow::ApplyPollAction(uint32 account, uint32 id, uint32 action, uint32 choices) {
+    if (!account || account != fAccount || !id) return;
+    auto key = std::make_pair(account,id);
+    if (!fPollPending.insert(key).second) return;
+    // Re-read the shared ballot before writing a vote or closing the poll.
+    Call("get_webxdc_info",Json::array({account,id}),[this,account,id,key,action,choices](const Json& info) {
+        if (account != fAccount || String(info,"sourceCodeUrl") != kPollSource) { fPollPending.erase(key); return; }
+        Call("get_webxdc_status_updates",Json::array({account,id,0}),[this,account,id,key,action,choices,info](const Json& rows) {
+            if (account != fAccount || !rows.is_string()) { fPollPending.erase(key); return; }
+            auto poll = Poll::Read(Json::parse(rows.get_ref<const std::string&>(),nullptr,false));
+            auto voter = PollVoter(account,id,poll,info);
+            auto publish = [this,account,id,key](const Json& update) {
+                if (account != fAccount || update.is_null()) {
+                    fPollPending.erase(key);
+                    if (account == fAccount) ShowPoll(account,id);
+                    return;
+                }
+                Call("send_webxdc_status_update",Json::array({account,id,update.dump(),""}),[this,account,id,key](const Json&) {
+                    fPollPending.erase(key);
+                    if (account == fAccount) ShowPoll(account,id);
+                });
+            };
+            if (action == 'polb' && !poll.anonymous)
+                Call("get_config",Json::array({account,"displayname"}),[publish,poll,voter,choices](const Json& name) {
+                    publish(poll.Vote(voter,name.is_string() ? name.get<std::string>() : "",choices));
+                });
+            else if (action == 'polb') publish(poll.Vote(voter,"",choices));
+            else if (action == 'polr') publish(poll.Retract(voter));
+            else publish(poll.Close(String(info,"selfAddr"),info.value("isAppSender",false)));
+        });
+    });
 }
 void MainWindow::SaveSettings() {
     BMessage settings;
@@ -1369,6 +1497,31 @@ void MainWindow::MessageReceived(BMessage* message) try {
     case 'newr': RefreshMessages(HistoryMove::Later); break;
     case 'latr': RefreshMessages(HistoryMove::Latest); break;
     case kSend: Send(); break;
+    case 'poll': {
+        if (!fCanSend || fSending) break;
+        BMessage result('pols');
+        result.AddUInt32("account",fAccount); result.AddUInt32("chat",fChat); result.AddUInt32("message",fQuote);
+        new PollFormWindow(BMessenger(this),result);
+        break;
+    }
+    case 'pols': SendPoll(account,chat,msgid,Field(*message,"update")); break;
+    case 'polv': if (account == fAccount && msgid) ShowPoll(account,msgid); break;
+    case 'polb': case 'polr':
+        ApplyPollAction(account,msgid,message->what,message->GetUInt32("choices",0)); break;
+    case 'polc': {
+        if (account != fAccount || !msgid) break;
+        auto* alert = new BAlert("Stop poll","Stop accepting votes and publish the final results?","Cancel","Stop",
+            nullptr,B_WIDTH_AS_USUAL,B_WARNING_ALERT);
+        alert->SetShortcut(0,B_ESCAPE);
+        auto* result = new BMessage(*message);
+        result->what = 'plcf';
+        alert->Go(new BInvoker(result,BMessenger(this)));
+        break;
+    }
+    case 'plcf':
+        if (message->GetInt32("which",0) == 1) ApplyPollAction(account,msgid,'polc',0);
+        else if (account == fAccount && msgid) ShowPoll(account,msgid);
+        break;
     case 'prof':
         if (fReady) Form("New profile","Choose a name. Leave the invitation empty to use Chatmail relays.",
             {{"Display name:",""},{"Invitation (optional):",""}},'crpr',"Create");
