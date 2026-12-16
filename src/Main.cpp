@@ -3,6 +3,7 @@
 #include <Application.h>
 #include <Alert.h>
 #include <cstring>
+#include <string>
 class ParlaApplication : public BApplication {
 public:
     ParlaApplication(bool smoke) : BApplication(kAppSignature), fSmoke(smoke) {}
@@ -14,7 +15,11 @@ public:
         }
     }
     void AboutRequested() override {
-        (new BAlert("About", "Parla for Haiku 0.1.5\n\nNative messaging with Chatmail core.\nCompatible with Delta Chat.\n\nGNU GPL version 3 or later.\nChatmail core: Mozilla Public License 2.0.\nName and artwork are provisional.", "OK"))->Go(nullptr);
+        const std::string text = std::string("Parla for Haiku ") + kAppVersion
+            + "\n\nNative messaging with Chatmail core.\nCompatible with Delta Chat."
+              "\n\nGNU GPL version 3 or later.\nChatmail core: Mozilla Public License 2.0."
+              "\nName and artwork are provisional.";
+        (new BAlert("About", text.c_str(), "OK"))->Go(nullptr);
     }
 private: bool fSmoke;
 };
