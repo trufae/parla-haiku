@@ -94,14 +94,10 @@ local, per-poll identifier and omit the voter's display name from the ballot.
 
 ## Packages and architectures
 
-Download the [0.1.5 preview](https://github.com/trufae/parla-haiku/releases/tag/v0.1.5)
-for both 64-bit and 32-bit packages, with checksums and test notes. It adds
-fixes for blocking network sockets and lost Rust runtime wakeups, reliable
-profile switching/deletion,
-separate SMTP diagnostics, and a shorter composer with distinct bubble colors.
-The 32-bit crypto fix and
-**Deskbar → Applications → Parla** entry remain included. The original `parla-0.1.0-1-x86.hpkg` had incorrect
-architecture metadata and cannot be installed on standard hybrid Haiku.
+The 0.2.0 preview includes Haiku packages for x86_64 and hybrid x86, plus an
+x86_64 Linux AppImage with Hokku and Chatmail core. The release includes
+checksums and test notes.
+[Download Parla 0.2.0](https://github.com/trufae/parla-haiku/releases/tag/v0.2.0)
 
 The [Actions workflows](https://github.com/trufae/parla-haiku/actions) produce:
 
