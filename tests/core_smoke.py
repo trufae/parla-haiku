@@ -55,17 +55,30 @@ with tempfile.TemporaryDirectory(prefix="parla-core-") as directory:
         chats = call("get_chatlist_entries", account, 0, None, None)
         assert chat in chats
         assert call("get_chatlist_items_by_entries", account, chats)[str(chat)]["kind"] == "ChatListItem"
+        assert message in call("search_messages", account, "Català", chat)
+        assert message in call("search_messages", account, "Català", None)
+        matches = call("message_ids_to_search_results", account, [message])
+        assert matches[str(message)]["chatId"] == chat
+        call("set_chat_visibility", account, chat, "Pinned")
+        assert call("get_full_chat_by_id", account, chat)["pinned"]
+        call("set_chat_visibility", account, chat, "Archived")
+        assert chat in call("get_chatlist_entries", account, 1, None, None)
+        call("set_chat_mute_duration", account, chat, {"kind": "Forever"})
+        assert call("is_chat_muted", account, chat)
+        call("set_chat_mute_duration", account, chat, {"kind": "NotMuted"})
+        assert not call("is_chat_muted", account, chat)
         attachment = os.path.join(directory, "hello.txt")
         with open(attachment, "w") as output:
             output.write(text)
         msg = send_offline(account, chat, dict(text="Attachment", file=attachment))
+        assert msg in call("get_chat_media", account, chat, "File", "Vcard", None)
         saved = os.path.join(directory, "saved.txt")
         call("save_msg_file", account, msg, saved)
         with open(saved) as source:
             assert source.read() == text
         call("delete_messages", account, [message])
         assert message not in call("get_message_ids", account, chat, False, False)
-        print("core: profile, Unicode, failed offline sends, chat/message batches, attachment and deletion OK")
+        print("core: profiles, Unicode, search, archive/pin/mute, shared media, attachment saving and deletion OK")
     finally:
         server.stdin.close()
         try:

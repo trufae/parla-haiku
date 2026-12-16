@@ -83,13 +83,20 @@ struct Choice {
     uint32 chat = 0;
     bool archived = false;
 };
+struct ChoicePage {
+    const char* status = nullptr;
+    const BMessage* previous = nullptr;
+    const BMessage* next = nullptr;
+    const BMessage* alternative = nullptr;
+    const char* alternativeLabel = nullptr;
+    uint32 secondaryAction = 0;
+    const char* secondaryLabel = nullptr;
+};
 
 class ChoiceWindow : public BWindow {
 public:
     ChoiceWindow(const char* title, std::vector<Choice> choices, BMessenger target,
-        BMessage result, const char* action, const BMessage* previous = nullptr,
-        const BMessage* next = nullptr, const BMessage* alternative = nullptr,
-        const char* alternativeLabel = nullptr, const char* status = nullptr);
+        BMessage result, const char* action, ChoicePage page = {});
     ~ChoiceWindow() override;
     void MessageReceived(BMessage* message) override;
 private:
@@ -100,7 +107,8 @@ private:
     std::vector<size_t> fVisible;
     BTextControl* fFilter;
     BListView* fList;
-    BButton* fAction;
+    BButton *fAction, *fSecondary = nullptr;
+    uint32 fSecondaryAction;
 };
 
 class DiagnosticsWindow : public BWindow {

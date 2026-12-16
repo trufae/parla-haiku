@@ -45,7 +45,8 @@ class IMAP(socketserver.StreamRequestHandler):
         def send(line): self.wfile.write(line.encode() + b'\r\n'); self.wfile.flush()
         send('* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN IDLE] Parla loopback')
         while True:
-            line = self.rfile.readline()
+            try: line = self.rfile.readline()
+            except ConnectionResetError: return
             if not line: return
             parts = line.decode(errors='replace').strip().split(' ',2)
             if len(parts) < 2: continue
@@ -125,13 +126,23 @@ def main():
             while call('get_message',account,message)['state'] < 26:
                 assert time.monotonic()<deadline, 'Queued message did not recover'
                 time.sleep(.05)
+            call('set_pinned_message_state',account,message,True)
+            assert message in call('get_pinned_messages',account,chat)
+            assert call('get_message',account,message)['isPinned']
+            call('set_pinned_message_state',account,message,False)
+            assert message not in call('get_pinned_messages',account,chat)
+            notes = call('create_chat_by_contact_id',account,1)
+            assert notes in call('get_chatlist_entries',account,10,None,None)
+            call('forward_messages',account,[message],notes)
+            forwarded = call('get_message_ids',account,notes,False,False)[-1]
+            assert call('get_message',account,forwarded)['isForwarded']
             # Deleting an active scheduler must release it and leave other profiles usable.
             call('remove_account',account)
             call('select_account',other)
             assert [a['id'] for a in call('get_all_accounts')] == [other]
             call('set_config',other,'displayname','Still responsive')
             assert call('get_config',other,'displayname') == 'Still responsive'
-            print('core network: SMTP DATA + delivered state, IMAP, SMTP failure/recovery, 3 stop/start cycles, active deletion and remaining profile OK')
+            print('core network: SMTP delivery/retry, IMAP, restart, pins, forwarding and profile deletion OK')
         except BaseException:
             stderr.flush(); stderr.seek(0); print(stderr.read()[-12000:],file=sys.stderr); raise
         finally:

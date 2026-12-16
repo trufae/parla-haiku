@@ -26,8 +26,16 @@
 #include "DiagnosticText.h"
 #include <cmath>
 #include <algorithm>
+#include <iterator>
 
 namespace {
+struct MediaCategory { const char* label; const char* primary; const char* second; const char* third; };
+constexpr MediaCategory kMediaCategories[] = {
+    {"Pictures and stickers","Image","Gif","Sticker"},
+    {"Audio and video","Audio","Voice","Video"},
+    {"Files and contact cards","File","Vcard",nullptr},
+    {"Shared Webxdc files","Webxdc",nullptr,nullptr}
+};
 void Clear(BListView* list) { while (auto* item = list->RemoveItem(int32(0))) delete item; }
 const char* Field(const BMessage& message, const char* name) {
     // FindString clears its output on failure; initialization is not a fallback.
@@ -105,6 +113,8 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(chat,"Chat information…",'cinf','I');
     MenuItem(chat,"Find in conversation…",'find','F');
     MenuItem(chat,"Find messages in all chats…",'fnda','F',B_SHIFT_KEY);
+    MenuItem(chat,"Shared media…",'medi','M');
+    MenuItem(chat,"Pinned messages…",'pins');
     MenuItem(chat,"Jump to latest message",'latr');
     MenuItem(chat,"Pin / unpin chat",'cptg');
     MenuItem(chat,"Mute / unmute chat",'cmtg');
@@ -117,6 +127,9 @@ MainWindow::MainWindow(bool smokeTest)
     auto* message = new BMenu("Message"); menu->AddItem(message);
     MenuItem(message,"Reply",'repl');
     MenuItem(message,"Go to quoted message",'quot');
+    MenuItem(message,"Forward…",'fwrd');
+    MenuItem(message,"Keep in Saved Messages",'keep');
+    MenuItem(message,"Pin / unpin message",'mpin');
     MenuItem(message,"Insert emoji…",'emoj','E');
     MenuItem(message,"Attach sticker…",'astk'); MenuItem(message,"Copy text",'copy');
     MenuItem(message,"Edit…",'edit'); MenuItem(message,"React…",'reac');
@@ -156,6 +169,7 @@ MainWindow::MainWindow(bool smokeTest)
     fOlder = new BButton("older","Load earlier messages",new BMessage('oldr'));
     fNewer = new BButton("newer","Load newer messages",new BMessage('newr'));
     fLatest = new BButton("latest","Jump to latest",new BMessage('latr'));
+    fPinned = new BButton("pinned","Pinned messages",new BMessage('pins'));
     fDraftLabel = new BStringView("draft","");
     fReplyLabel = new BStringView("reply",""); fReplyLabel->SetTruncation(B_TRUNCATE_END);
     fCancelReply = new BButton("cancelReply","×",new BMessage('crep'));
@@ -170,7 +184,7 @@ MainWindow::MainWindow(bool smokeTest)
     auto* conversation = new BGroupView(B_VERTICAL);
     BLayoutBuilder::Group<>(conversation,B_VERTICAL).SetInsets(B_USE_DEFAULT_SPACING)
         .AddGroup(B_HORIZONTAL,B_USE_DEFAULT_SPACING,0).Add(fTitle).AddGlue().Add(fAccept).End()
-        .AddGroup(B_HORIZONTAL).Add(fOlder).AddGlue().Add(fNewer).Add(fLatest).End()
+        .AddGroup(B_HORIZONTAL).Add(fOlder).Add(fPinned).AddGlue().Add(fNewer).Add(fLatest).End()
         .Add(scroll,1).Add(fReplyBar,0).Add(fDraftBar,0)
         .AddGroup(B_HORIZONTAL,B_USE_DEFAULT_SPACING,0).Add(fAttach,0).Add(fEmoji,0).Add(composeScroll,1).Add(fSend,0).End();
     auto* clear = new BMenuItem("Clear attachment / reply", new BMessage('clra'));
@@ -184,7 +198,7 @@ MainWindow::MainWindow(bool smokeTest)
     fDraftLabel->SetTruncation(B_TRUNCATE_END);
     BLayoutBuilder::Group<>(this,B_VERTICAL,0).Add(menu,0).Add(split,1).Add(fStatus,0);
     fDraftBar->Hide(); fReplyBar->Hide(); fAccept->Hide();
-    fOlder->Hide(); fNewer->Hide(); fLatest->Hide(); SetComposeEnabled(false);
+    fOlder->Hide(); fNewer->Hide(); fLatest->Hide(); fPinned->Hide(); SetComposeEnabled(false);
     BMessage pulse('tick'); fPulse = std::make_unique<BMessageRunner>(BMessenger(this), &pulse, 500000);
     fPreviews = std::make_unique<MediaPreview>(BMessenger(this));
     PostMessage('boot');
@@ -504,6 +518,7 @@ void MainWindow::ResetChat() {
     if (!fOlder->IsHidden()) fOlder->Hide();
     if (!fNewer->IsHidden()) fNewer->Hide();
     if (!fLatest->IsHidden()) fLatest->Hide();
+    if (!fPinned->IsHidden()) fPinned->Hide();
     fTitle->SetText("Select a conversation");
 }
 void MainWindow::RefreshChats() {
@@ -542,6 +557,7 @@ void MainWindow::SearchMessages(uint32 account, uint32 chat, const std::string& 
         [this,account,chat,serial](const Json& results) {
             if (account != fAccount || serial != fResultSerial || !results.is_array()) return;
             fResultAccount = account;
+            fResultChat = 0; fResultCategory = 0;
             fResultTitle = chat ? "Find in conversation" : "Find messages in all chats";
             fResultIDs = results.get<std::vector<uint32>>();
             // The core's in-chat search returns oldest first. Show newest matches first.
@@ -555,30 +571,112 @@ void MainWindow::MessageResultPage(uint64_t serial, size_t offset) {
     if (serial != fResultSerial || fResultAccount != fAccount || offset > fResultIDs.size()) return;
     const size_t total = fResultIDs.size(), end = std::min(total,offset + pageSize);
     std::vector<uint32> ids(fResultIDs.begin() + offset,fResultIDs.begin() + end);
-    Call("message_ids_to_search_results",Json::array({fAccount,ids}),[this,serial,offset,end,total,ids](const Json& rows) {
+    Call(fResultChat ? "get_messages" : "message_ids_to_search_results",Json::array({fAccount,ids}),
+        [this,serial,offset,end,total,ids](const Json& rows) {
         if (serial != fResultSerial || fResultAccount != fAccount || !rows.is_object() || rows.contains("_rpcError")) return;
         std::vector<Choice> choices;
         for (auto id : ids) {
             auto row = rows.find(std::to_string(id));
             if (row == rows.end()) continue;
-            auto label = String(*row,"chatName") + " · " + String(*row,"authorName") + ": " + String(*row,"message","Message");
+            std::string label;
+            if (fResultChat) {
+                if (String(*row,"kind") != "message") continue;
+                auto body = String(*row,"text");
+                auto file = String(*row,"fileName");
+                label = String(row->value("sender",Json::object()),"displayName","Message") + ": ";
+                if (!file.empty()) label += file + (body.empty() ? "" : " · ");
+                label += body;
+                if (String(*row,"downloadState","Done") != "Done") label += " · download available";
+            } else label = String(*row,"chatName") + " · " + String(*row,"authorName") + ": " + String(*row,"message","Message");
             if (label.size() > 400) {
                 size_t limit = 400;
                 while ((static_cast<unsigned char>(label[limit]) & 0xc0) == 0x80) --limit;
                 label.resize(limit); label += "…";
             }
-            choices.push_back({std::move(label),id,row->value("chatId",0u),row->value("isChatArchived",false)});
+            choices.push_back({std::move(label),id,row->value("chatId",fResultChat),
+                fResultChat ? fResultArchived : row->value("isChatArchived",false)});
         }
-        BMessage open('rsgo'), previous('rspg'), next('rspg');
+        BMessage open('rsgo'), previous('rspg'), next('rspg'), categories('medi');
         open.AddUInt32("account",fAccount);
         previous.AddUInt64("serial",serial); previous.AddUInt64("offset",offset > pageSize ? offset - pageSize : 0);
         next.AddUInt64("serial",serial); next.AddUInt64("offset",end);
         std::string status = total ? std::to_string(offset + 1) + "–" + std::to_string(end) + " of " + std::to_string(total)
             : "No messages found";
         if (total == 1000 && fResultTitle == "Find messages in all chats") status += "+";
-        new ChoiceWindow(fResultTitle.c_str(),std::move(choices),BMessenger(this),open,"Go to message",
-            offset ? &previous : nullptr,end < total ? &next : nullptr,nullptr,nullptr,status.c_str());
+        ChoicePage page;
+        page.status = status.c_str();
+        page.previous = offset ? &previous : nullptr;
+        page.next = end < total ? &next : nullptr;
+        if (fResultCategory) {
+            categories.AddUInt32("account",fAccount); categories.AddUInt32("chat",fResultChat);
+            page.alternative = &categories;
+            page.alternativeLabel = "Categories…";
+            page.secondaryAction = 'gatt';
+            page.secondaryLabel = "Open / Download";
+        }
+        new ChoiceWindow(fResultTitle.c_str(),std::move(choices),BMessenger(this),open,"Go to message",page);
     });
+}
+void MainWindow::BrowseMessages(uint32 account, uint32 chat, uint32 category) {
+    if (!account || account != fAccount || !chat || category > std::size(kMediaCategories)) return;
+    uint64_t serial = ++fResultSerial;
+    Call("get_basic_chat_info",Json::array({account,chat}),[this,account,chat,category,serial](const Json& info) {
+        if (account != fAccount || serial != fResultSerial || !info.is_object() || info.contains("_rpcError")) return;
+        const char* method = "get_pinned_messages";
+        Json params = Json::array({account,chat});
+        std::string title = "Pinned messages";
+        if (category) {
+            auto& types = kMediaCategories[category - 1];
+            method = "get_chat_media";
+            params.push_back(types.primary);
+            params.push_back(types.second ? Json(types.second) : Json());
+            params.push_back(types.third ? Json(types.third) : Json());
+            title = types.label;
+        }
+        Call(method,std::move(params),[this,account,chat,serial,category,title,archived = info.value("archived",false)](const Json& ids) {
+            if (account != fAccount || serial != fResultSerial || !ids.is_array()) return;
+            fResultAccount = account; fResultChat = chat; fResultCategory = category;
+            fResultArchived = archived;
+            fResultTitle = title;
+            fResultIDs = ids.get<std::vector<uint32>>();
+            std::reverse(fResultIDs.begin(),fResultIDs.end());
+            MessageResultPage(serial,0);
+        });
+    });
+}
+
+void MainWindow::UpdatePins() {
+    if (!fAccount || !fChat) return;
+    const uint64_t request = ++fPinRequest;
+    Call("get_pinned_messages",Json::array({fAccount,fChat}),[this,generation = fGeneration,request](const Json& ids) {
+        if (generation != fGeneration || request != fPinRequest || !ids.is_array()) return;
+        if (ids.empty()) { if (!fPinned->IsHidden()) fPinned->Hide(); }
+        else {
+            fPinned->SetLabel(("Pinned messages (" + std::to_string(ids.size()) + ")").c_str());
+            if (fPinned->IsHidden()) fPinned->Show();
+        }
+    });
+}
+
+void MainWindow::ForwardMessage(uint32 account, uint32 id) {
+    constexpr int kForwardTargets = 0x08 | 0x02;  // FOR_FORWARDING | NO_SPECIALS
+    Call("get_chatlist_entries",Json::array({account,kForwardTargets,nullptr,nullptr}),
+        [this,account,id](const Json& ids) {
+            if (account != fAccount || !ids.is_array()) return;
+            Call("get_chatlist_items_by_entries",Json::array({account,ids}),[this,account,id,ids](const Json& items) {
+                if (account != fAccount || !items.is_object() || items.contains("_rpcError")) return;
+                std::vector<Choice> choices;
+                for (const auto& chat : ids) {
+                    auto row = items.find(chat.dump());
+                    if (row != items.end() && String(*row,"kind") == "ChatListItem")
+                        choices.push_back({String(*row,"name","Chat"),chat.get<uint32>()});
+                }
+                if (choices.empty()) { fStatus->SetText("No chats available for forwarding"); return; }
+                BMessage result('fwok');
+                result.AddUInt32("account",account); result.AddUInt32("message",id);
+                new ChoiceWindow("Forward message",std::move(choices),BMessenger(this),result,"Forward");
+            });
+        });
 }
 void MainWindow::SetComposeEnabled(bool enabled) {
     fEmoji->SetEnabled(enabled && !fSending);
@@ -592,7 +690,7 @@ void MainWindow::SelectChat(uint32 id, uint32 target, bool unread) {
         if (target) RefreshMessages(HistoryMove::Keep,target,true);
         return;
     }
-    SaveDraft(); ResetChat(); fChat = id;
+    SaveDraft(); ResetChat(); fChat = id; UpdatePins();
     fTitle->SetText("Loading conversation…");
     auto draft = fDrafts.find({fAccount,fChat});
     if (draft != fDrafts.end()) {
@@ -707,7 +805,7 @@ void MainWindow::Events() {
     Call("get_next_event_batch",Json::array(),[this](const Json& events) {
         fEventsPending = false;
         if (!events.is_array()) { fEventRetryTicks = 10; return; }
-        bool chats = false, messages = false;
+        bool chats = false, messages = false, pins = false;
         std::set<std::pair<uint32,uint32>> incoming;
         for (const auto& event : events) {
             auto data = event.value("event",Json::object());
@@ -740,12 +838,14 @@ void MainWindow::Events() {
                 || kind == "ChatlistItemChanged" || kind == "ChatModified") chats = true;
             if (kind == "MsgsChanged" || kind == "IncomingMsg" || kind == "MsgDelivered" || kind == "MsgRead"
                 || kind == "MsgFailed" || kind == "ChatModified" || kind == "ReactionsChanged") messages = true;
+            if (kind == "PinnedMessagesChanged" && data.value("chatId",0u) == fChat) pins = messages = true;
             if (kind == "ConnectivityChanged") Connection(account);
             if (kind == "MsgDelivered") fStatus->SetText("Message sent to server");
         }
         for (const auto& item : incoming) Notify(item.first,item.second);
         if (chats) RefreshChats();
         if (messages) RefreshMessages();
+        if (pins) UpdatePins();
         Events();
     },0);
 }
@@ -895,8 +995,8 @@ void MainWindow::DeleteProfile(uint32 account) {
     });
 }
 
-void MainWindow::OpenAttachment() {
-    auto message = SelectedMessage(); std::string path = String(message,"file");
+void MainWindow::OpenAttachment(const Json& message) {
+    std::string path = String(message,"file");
     if (path.empty()) { ShowError("Select a downloaded attachment first"); return; }
     entry_ref ref;
     if (get_ref_for_path(path.c_str(),&ref) != B_OK) { ShowError("Attachment is unavailable"); return; }
@@ -987,6 +1087,34 @@ void MainWindow::MessageReceived(BMessage* message) try {
     case 'fnok': case 'faok':
         SearchMessages(account,message->what == 'fnok' ? chat : 0,Field(*message,"field0")); break;
     case 'rspg': MessageResultPage(message->GetUInt64("serial",0),message->GetUInt64("offset",0)); break;
+    case 'medi': {
+        if (!account || !chat || account != fAccount) break;
+        BMessage result('mdok');
+        result.AddUInt32("account",account); result.AddUInt32("chat",chat);
+        std::vector<Choice> choices;
+        for (size_t i = 0; i < std::size(kMediaCategories); ++i)
+            choices.push_back({kMediaCategories[i].label,uint32(i + 1)});
+        ChoicePage page;
+        page.status = "Choose a category";
+        new ChoiceWindow("Shared media",std::move(choices),BMessenger(this),result,"Browse",page);
+        break;
+    }
+    case 'mdok': BrowseMessages(account,chat,message->GetUInt32("choice",0)); break;
+    case 'pins': BrowseMessages(account,chat,0); break;
+    case 'gatt': {
+        uint32 id = message->GetUInt32("choice",0);
+        if (!id || account != fAccount) break;
+        Call("get_message",Json::array({account,id}),[this,account,id](const Json& value) {
+            if (account != fAccount || !value.is_object() || value.contains("_rpcError")) return;
+            std::string download = String(value,"downloadState","Done");
+            if (download == "Available" || download == "Failure")
+                Call("download_full_message",Json::array({account,id}),[this](const Json& result) {
+                    if (result.is_null()) fStatus->SetText("Attachment download queued");
+                });
+            else if (download == "InProgress") fStatus->SetText("Attachment download in progress");
+            else OpenAttachment(value);
+        }); break;
+    }
     case 'rsgo': {
         uint32 destination = message->GetUInt32("destination",0), id = message->GetUInt32("choice",0);
         if (account == fAccount && destination && id) {
@@ -1202,7 +1330,7 @@ void MainWindow::MessageReceived(BMessage* message) try {
             if (result.is_null()) { fStatus->SetText("Attachment download queued"); RefreshMessages(); }
         });
         break;
-    case 'open': OpenAttachment(); break;
+    case 'open': OpenAttachment(selected); break;
     case 'info':
         if (selectedId) Form("Message details","Message and encryption metadata",{{"Sender:",String(selected.value("sender",Json::object()),"displayName")},
             {"Contact ID:",std::to_string(selected.value("fromId",0))},
@@ -1213,6 +1341,34 @@ void MainWindow::MessageReceived(BMessage* message) try {
     case 'edit':
         if (selectedId && selected.value("fromId",0) == 1)
             Form("Edit message","Update your message for everyone.",{{"Text:",String(selected,"text")}},'edok',"Save");
+        break;
+    case 'fwrd':
+        if (account && selectedId && !selected.value("isInfo",false)) ForwardMessage(account,selectedId);
+        break;
+    case 'fwok': {
+        uint32 destination = message->GetUInt32("choice",0);
+        if (!msgid || !destination || account != fAccount) break;
+        Call("forward_messages",Json::array({account,Json::array({msgid}),destination}),
+            [this,account,destination](const Json& result) {
+                if (!result.is_null() || account != fAccount) return;
+                fStatus->SetText("Message forwarded"); RefreshChats();
+                if (destination == fChat) RefreshMessages(HistoryMove::Latest);
+            }); break;
+    }
+    case 'keep':
+        if (account && selectedId && !selected.value("isInfo",false))
+            Call("save_msgs",Json::array({account,Json::array({selectedId})}),[this,account](const Json& result) {
+                if (result.is_null() && account == fAccount) {
+                    fStatus->SetText("Kept in Saved Messages"); RefreshChats();
+                }
+            });
+        break;
+    case 'mpin':
+        if (account && selectedId && !selected.value("isInfo",false) && fCanSend)
+            Call("set_pinned_message_state",Json::array({account,selectedId,!selected.value("isPinned",false)}),
+                [this,generation = fGeneration](const Json& result) {
+                    if (result.is_null() && generation == fGeneration) { UpdatePins(); RefreshMessages(); }
+                });
         break;
     case 'edok': Call("send_edit_request",Json::array({account,msgid,Field(*message,"field0")}),[this](const Json&){ RefreshMessages(); }); break;
     case 'emoj': Emoji(false); break;
@@ -1258,7 +1414,9 @@ void MainWindow::MessageReceived(BMessage* message) try {
         break;
     case 'dele':
         if (selectedId && (new BAlert("Delete message","Delete this message from this device?","Cancel","Delete"))->Go() == 1)
-            Call("delete_messages",Json::array({fAccount,Json::array({selectedId})}),[this](const Json&){ RefreshMessages(); });
+            Call("delete_messages",Json::array({fAccount,Json::array({selectedId})}),[this](const Json& result) {
+                if (result.is_null()) { UpdatePins(); RefreshMessages(); }
+            });
         break;
     case 'save': {
         if (!selectedId) break;

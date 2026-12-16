@@ -73,6 +73,8 @@ MessageItem::MessageItem(Json value) : data(std::move(value)) {
         }
     }
     if (data.value("isEdited", false)) fTime += " · edited";
+    if (data.value("isPinned", false)) fTime += " · pinned";
+    if (data.value("isForwarded", false)) fHeading = "Forwarded · " + fHeading;
     if (!data.value("isInfo",false) && !data.value("showPadlock",true)) fTime += " · email";
 }
 bool MessageItem::HasPreview() const {
@@ -186,6 +188,12 @@ void MessageList::MouseDown(BPoint point) {
                 {"Delete…", 'dele'}})
             menu.AddItem(new BMenuItem(item.first, new BMessage(item.second)));
         const auto& data = static_cast<MessageItem*>(ItemAt(index))->data;
+        if (!data.value("isInfo",false)) {
+            menu.AddItem(new BMenuItem("Forward…",new BMessage('fwrd')),1);
+            menu.AddItem(new BMenuItem("Keep in Saved Messages",new BMessage('keep')),2);
+            menu.AddItem(new BMenuItem(data.value("isPinned",false) ? "Unpin message" : "Pin message",
+                new BMessage('mpin')),3);
+        }
         auto quote = data.find("quote");
         if (quote != data.end() && quote->is_object() && quote->contains("messageId"))
             menu.AddItem(new BMenuItem("Go to quoted message",new BMessage('quot')),1);
@@ -317,10 +325,9 @@ void ChatList::MouseDown(BPoint point) {
     if (auto* chosen = menu.Go(ConvertToScreen(point))) Window()->PostMessage(chosen->Message());
 }
 ChoiceWindow::ChoiceWindow(const char* title, std::vector<Choice> choices, BMessenger target,
-    BMessage result, const char* action, const BMessage* previous, const BMessage* next,
-    const BMessage* alternative, const char* alternativeLabel, const char* status)
+    BMessage result, const char* action, ChoicePage page)
     : BWindow(BRect(0,0,600,390),title,B_TITLED_WINDOW,B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE),
-      fTarget(target), fResult(result), fChoices(std::move(choices)) {
+      fTarget(target), fResult(result), fChoices(std::move(choices)), fSecondaryAction(page.secondaryAction) {
     fList = new BListView("choices");
     fList->SetSelectionMessage(new BMessage('csel'));
     fList->SetInvocationMessage(new BMessage('cact'));
@@ -328,28 +335,33 @@ ChoiceWindow::ChoiceWindow(const char* title, std::vector<Choice> choices, BMess
     auto* scroll = new BScrollView("choiceScroll",fList,0,false,true);
     scroll->SetExplicitMinSize(BSize(340,160));
     auto layout = BLayoutBuilder::Group<>(this,B_VERTICAL).SetInsets(B_USE_WINDOW_SPACING);
-    fFilter = status ? nullptr : new BTextControl("filter","Filter:","",nullptr);
+    fFilter = page.status ? nullptr : new BTextControl("filter","Filter:","",nullptr);
     if (fFilter) {
         fFilter->SetModificationMessage(new BMessage('cftr'));
         layout.Add(fFilter,0);
-    } else layout.Add(new BStringView("status",status));
+    } else layout.Add(new BStringView("status",page.status));
     layout.Add(scroll,1);
     auto buttons = layout.AddGroup(B_HORIZONTAL);
-    if (previous || next) {
+    if (page.previous || page.next) {
         auto* back = new BButton("previous","Previous page",new BMessage('calt'));
         auto* forward = new BButton("next","Next page",new BMessage('calt'));
-        for (auto item : {std::make_pair(back,previous),std::make_pair(forward,next)}) {
+        for (auto item : {std::make_pair(back,page.previous),std::make_pair(forward,page.next)}) {
             if (item.second) item.first->Message()->AddMessage("action",item.second);
             else item.first->SetEnabled(false);
             buttons.Add(item.first);
         }
     }
-    if (alternative && alternativeLabel) {
-        auto* other = new BButton("alternative",alternativeLabel,new BMessage('calt'));
-        other->Message()->AddMessage("action",alternative);
+    if (page.alternative && page.alternativeLabel) {
+        auto* other = new BButton("alternative",page.alternativeLabel,new BMessage('calt'));
+        other->Message()->AddMessage("action",page.alternative);
         buttons.Add(other);
     }
-    buttons.AddGlue().Add(new BButton("cancel","Close",new BMessage(B_QUIT_REQUESTED))).Add(fAction);
+    buttons.AddGlue().Add(new BButton("cancel","Close",new BMessage(B_QUIT_REQUESTED)));
+    if (page.secondaryAction && page.secondaryLabel) {
+        fSecondary = new BButton("secondary",page.secondaryLabel,new BMessage('csec'));
+        buttons.Add(fSecondary);
+    }
+    buttons.Add(fAction);
     Filter();
     SetDefaultButton(fAction); CenterOnScreen();
     if (fFilter) fFilter->MakeFocus(); else fList->MakeFocus();
@@ -373,21 +385,26 @@ void ChoiceWindow::Filter() {
     }
     if (!fVisible.empty()) fList->Select(0);
     fAction->SetEnabled(!fVisible.empty());
+    if (fSecondary) fSecondary->SetEnabled(!fVisible.empty());
 }
 
 void ChoiceWindow::MessageReceived(BMessage* message) {
     switch (message->what) {
     case 'cftr': Filter(); break;
-    case 'csel': fAction->SetEnabled(fList->CurrentSelection() >= 0); break;
-    case 'cact': {
+    case 'csel':
+        fAction->SetEnabled(fList->CurrentSelection() >= 0);
+        if (fSecondary) fSecondary->SetEnabled(fList->CurrentSelection() >= 0);
+        break;
+    case 'cact': case 'csec': {
         int32 index = fList->CurrentSelection();
         if (index < 0 || size_t(index) >= fVisible.size()) break;
         const auto& choice = fChoices[fVisible[index]];
         BMessage result(fResult);
+        if (message->what == 'csec') result.what = fSecondaryAction;
         result.AddUInt32("choice",choice.id);
         result.AddUInt32("destination",choice.chat);
         result.AddBool("archived",choice.archived);
-        if (fTarget.SendMessage(&result) == B_OK) Quit();
+        if (fTarget.SendMessage(&result) == B_OK && message->what == 'cact') Quit();
         break;
     }
     case 'calt': {

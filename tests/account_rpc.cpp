@@ -40,6 +40,7 @@ int main() {
             {"kind","ChatListItem"},{"id",42},{"name","Relay test"},{"summaryText2","Native Haiku chat"},{"color","#507a99"}}}} : Json::object();
         else if (method == "get_full_chat_by_id") result = {{"name","Relay test"},{"canSend",true},{"isEncrypted",true}};
         else if (method == "get_message_ids") result = Json::array({98,99});
+        else if (method == "get_pinned_messages") result = Json::array();
         else if (method == "get_messages") result = {{"98",{{"kind","message"},{"id",98},{"chatId",42},{"fromId",2},
             {"timestamp",1791890100},{"viewType","Image"},{"file",getenv("PARLA_TEST_IMAGE") ? getenv("PARLA_TEST_IMAGE") : ""},
             {"fileName","photo.png"},{"downloadState","Done"},{"text","Hello from Delta Chat"},{"state",16},{"sender",{{"displayName","Relay test"}}}}},
