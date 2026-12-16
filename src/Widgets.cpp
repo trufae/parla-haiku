@@ -14,6 +14,7 @@
 #include <CheckBox.h>
 #include <TranslationUtils.h>
 #include <cctype>
+#include <Url.h>
 
 std::string String(const Json& value, const char* key, const std::string& fallback) {
     auto i = value.find(key);
@@ -124,16 +125,24 @@ void Composer::Paste(BClipboard* clipboard) {
     if (files.HasRef("refs") && Window()) Window()->PostMessage(&files);
     else BTextView::Paste(clipboard);
 }
-MessageItem::MessageItem(Json value) : data(std::move(value)) {
-    time_t when = data.value("timestamp", int64_t(0)), now = time(nullptr);
-    char date[64] = ""; tm local{}, today{}; localtime_r(&now, &today);
-    if (localtime_r(&when, &local)) strftime(date, sizeof date,
-        local.tm_year == today.tm_year && local.tm_yday == today.tm_yday ? "%H:%M" : "%d %b · %H:%M", &local);
-    fTime = date;
+int64 MessageItem::Day(const Json& data) {
+    time_t when = data.value("timestamp",int64_t(0));
+    tm local{};
+    return when && localtime_r(&when,&local) ? int64(local.tm_year) * 366 + local.tm_yday : -1;
+}
+
+MessageItem::MessageItem(Json value, bool dayMarker) : data(std::move(value)) {
+    time_t when = data.value("timestamp",int64_t(0));
+    char buffer[96];
+    tm local{};
+    if (when && localtime_r(&when,&local)) {
+        if (strftime(buffer,sizeof buffer,"%H:%M",&local)) fTime = buffer;
+        if (dayMarker && strftime(buffer,sizeof buffer,"%A, %x",&local)) fDate = buffer;
+    }
     auto sender = data.value("sender", Json::object());
     fOutgoing = data.value("fromId", 0) == 1;
     fHeading = fOutgoing ? "You" : String(sender, "displayName", String(sender, "address", "Contact"));
-    if (fOutgoing) {
+    if (fOutgoing && !data.value("isInfo",false)) {
         switch (data.value("state", 0)) {
             case 19: fTime += " · draft"; break;
             case 24: fTime += " · failed"; break;
@@ -153,13 +162,54 @@ bool MessageItem::HasPreview() const {
         && (type == "Image" || type == "Gif" || type == "Sticker"
             || String(data,"fileMime").find("image/") == 0);
 }
+namespace {
+void WrapParagraph(const std::string& paragraph, const BFont& font, float width, std::vector<std::string>& lines) {
+    if (paragraph.empty()) { lines.emplace_back(); return; }
+    std::vector<size_t> offsets;
+    for (size_t byte = 0; byte < paragraph.size(); ++byte)
+        if ((static_cast<unsigned char>(paragraph[byte]) & 0xc0) != 0x80) offsets.push_back(byte);
+    if (offsets.empty()) { lines.push_back(paragraph); return; }
+    offsets.push_back(paragraph.size());
+    const size_t count = offsets.size() - 1;
+    std::vector<float> advances(count,0);
+    constexpr size_t chunk = 512;
+    for (size_t start = 0; start < count; start += chunk)
+        font.GetEscapements(paragraph.c_str() + offsets[start],std::min(chunk,count - start),advances.data() + start);
+    for (size_t start = 0; start < count;) {
+        size_t end = start, breakAt = start;
+        float length = 0;
+        while (end < count) {
+            length += std::max(0.0f,advances[end]) * font.Size();
+            if (end > start && length > width) break;
+            if (paragraph[offsets[end]] == ' ' || paragraph[offsets[end]] == '\t') breakAt = end + 1;
+            ++end;
+        }
+        if (end < count && breakAt > start) end = breakAt;
+        lines.push_back(paragraph.substr(offsets[start],offsets[end] - offsets[start]));
+        start = end;
+    }
+}
+}
+
 void MessageItem::Update(BView* owner, const BFont* font) {
     BListItem::Update(owner, font);
     font_height metrics; font->GetHeight(&metrics);
     fLineHeight = ceilf(metrics.ascent + metrics.descent + metrics.leading) + 2;
     float width = std::max(40.0f, owner->Bounds().Width() - 70);
     std::string text;
-    if (data.contains("quote") && data["quote"].is_object()) text = "> " + String(data["quote"], "authorDisplayName") + ": " + String(data["quote"], "text") + "\n";
+    if (data.contains("quote") && data["quote"].is_object()) {
+        auto quoted = String(data["quote"],"text");
+        size_t end = 0;
+        int lines = 1;
+        while (end < quoted.size() && end < 240) {
+            if (quoted[end] == '\n' && ++lines > 3) break;
+            ++end;
+        }
+        while (end < quoted.size() && end && (static_cast<unsigned char>(quoted[end]) & 0xc0) == 0x80) --end;
+        if (end < quoted.size()) { quoted.resize(end); quoted += "…"; }
+        auto author = String(data["quote"],"authorDisplayName");
+        text = "> " + (author.empty() ? "" : author + ": ") + quoted + "\n";
+    }
     std::string body = String(data, "text");
     if (body.size() > 16384) {
         size_t end = 16384;
@@ -180,27 +230,23 @@ void MessageItem::Update(BView* owner, const BFont* font) {
     }
     fLines.clear();
     std::istringstream input(text); std::string paragraph;
-    while (std::getline(input, paragraph)) {
-        if (paragraph.empty()) { fLines.emplace_back(); continue; }
-        size_t start = 0;
-        while (start < paragraph.size()) {
-            size_t end = start, next = start;
-            while (next < paragraph.size()) {
-                ++next;
-                while (next < paragraph.size() && (static_cast<unsigned char>(paragraph[next]) & 0xc0) == 0x80) ++next;
-                if (end > start && font->StringWidth(paragraph.data() + start, next - start) > width) break;
-                end = next;
-            }
-            fLines.push_back(paragraph.substr(start, end - start)); start = end;
-        }
-    }
+    while (std::getline(input,paragraph)) WrapParagraph(paragraph,*font,width,fLines);
     if (fLines.empty()) fLines.emplace_back();
     fMediaHeight = previewsEnabled && HasPreview() ? (String(data,"viewType") == "Sticker" ? 168 : 240) : 0;
-    SetHeight((fLines.size() + 2) * fLineHeight + 24 + fMediaHeight);
+    SetHeight((fLines.size() + 2) * fLineHeight + 24 + fMediaHeight + (fDate.empty() ? 0 : fLineHeight + 12));
 }
 void MessageItem::DrawItem(BView* owner, BRect rect, bool) {
     owner->SetHighUIColor(B_LIST_BACKGROUND_COLOR); owner->FillRect(rect);
+    BFont font; owner->GetFont(&font); BFont small(font); small.SetSize(font.Size() * 0.88f);
     BRect bubble = rect; bubble.InsetBy(6, 4);
+    if (!fDate.empty()) {
+        owner->SetHighUIColor(B_LIST_ITEM_TEXT_COLOR);
+        owner->SetFont(&small);
+        owner->DrawString(fDate.c_str(),BPoint(rect.left + std::max(6.0f,(rect.Width() - small.StringWidth(fDate.c_str())) / 2),
+            rect.top + fLineHeight + 2));
+        bubble.top += fLineHeight + 12;
+        owner->SetFont(&font);
+    }
     if (fOutgoing) bubble.left += 24; else bubble.right -= 24;
     rgb_color base = ui_color(IsSelected() ? B_LIST_SELECTED_BACKGROUND_COLOR : B_PANEL_BACKGROUND_COLOR);
     // Blend with theme colors to preserve light/dark theme text contrast.
@@ -213,7 +259,6 @@ void MessageItem::DrawItem(BView* owner, BRect rect, bool) {
     owner->SetHighColor(base);
     owner->FillRoundRect(bubble, 6, 6);
     owner->SetHighUIColor(IsSelected() ? B_LIST_SELECTED_ITEM_TEXT_COLOR : B_LIST_ITEM_TEXT_COLOR);
-    BFont font; owner->GetFont(&font); BFont small(font); small.SetSize(font.Size() * 0.88f);
     BPoint point(bubble.left + 10, bubble.top + fLineHeight);
     owner->SetFont(&small); owner->DrawString(fHeading.c_str(), point); owner->SetFont(&font);
     for (const auto& line : fLines) { point.y += fLineHeight; owner->DrawString(line.c_str(), point); }
@@ -237,8 +282,6 @@ void MessageItem::DrawItem(BView* owner, BRect rect, bool) {
 MessageList::MessageList() : BListView("messages", B_SINGLE_SELECTION_LIST, B_WILL_DRAW | B_NAVIGABLE | B_FRAME_EVENTS) {}
 void MessageList::FrameResized(float width, float height) {
     BListView::FrameResized(width, height);
-    BFont font; GetFont(&font);
-    for (int32 i = 0; i < CountItems(); ++i) ItemAt(i)->Update(this, &font);
     if (auto* bar = ScrollBar(B_VERTICAL)) {
         float total = CountItems() ? ItemFrame(CountItems() - 1).bottom + 1 : 0;
         bar->SetRange(0, std::max(0.0f, total - height));
@@ -248,30 +291,85 @@ void MessageList::FrameResized(float width, float height) {
 }
 void MessageList::MouseDown(BPoint point) {
     uint32 buttons = 0; Window()->CurrentMessage()->FindUInt32("buttons", &buttons);
-    if (buttons & B_SECONDARY_MOUSE_BUTTON) {
-        int32 index = IndexOf(point);
-        if (index < 0) return;
-        Select(index);
-        BPopUpMenu menu("Message");
-        for (auto item : {std::pair<const char*, uint32>{"Reply", 'repl'}, {"React…", 'reac'}, {"Copy text", 'copy'}, {"Save attachment…", 'save'},
-                {"Download attachment", 'down'}, {"Open attachment", 'open'}, {"Message details…", 'info'}, {"Retry sending", 'retr'},
-                {"Delete…", 'dele'}})
-            menu.AddItem(new BMenuItem(item.first, new BMessage(item.second)));
-        const auto& row = *static_cast<MessageItem*>(ItemAt(index));
-        const auto& data = row.data;
-        if (row.HasPreview()) menu.AddItem(new BMenuItem("Preview image…",new BMessage('view')));
-        if (!data.value("isInfo",false)) {
-            menu.AddItem(new BMenuItem("Forward…",new BMessage('fwrd')),1);
-            menu.AddItem(new BMenuItem("Keep in Saved Messages",new BMessage('keep')),2);
-            menu.AddItem(new BMenuItem(data.value("isPinned",false) ? "Unpin message" : "Pin message",
-                new BMessage('mpin')),3);
+    if (buttons & B_SECONDARY_MOUSE_BUTTON) ShowActions(IndexOf(point),point);
+    else BListView::MouseDown(point);
+}
+void MessageList::KeyDown(const char* bytes, int32 count) {
+    auto* key = Window()->CurrentMessage();
+    int32 code = key ? key->GetInt32("key",0) : 0;
+    uint32 menuKey = 0;
+    get_modifier_key(B_MENU_KEY,&menuKey);
+    const int32 selected = CurrentSelection();
+    if (selected >= 0 && ((code != 0 && uint32(code) == menuKey)
+        || (code == B_F10_KEY && count == 1 && bytes[0] == B_FUNCTION_KEY && (modifiers() & B_SHIFT_KEY)))) {
+        BRect bounds = ItemFrame(selected) & Bounds();
+        ShowActions(selected,BPoint(bounds.left + 12,bounds.top + 10));
+        return;
+    }
+    if (selected >= 0 && count == 1 && bytes[0] == B_ENTER) {
+        const auto& data = static_cast<MessageItem*>(ItemAt(selected))->data;
+        if (!String(data,"file").empty() || String(data,"downloadState","Done") != "Done") Window()->PostMessage('view');
+        else Window()->PostMessage('repl');
+        return;
+    }
+    BListView::KeyDown(bytes,count);
+}
+
+void MessageList::ShowActions(int32 index, BPoint point) {
+    auto* row = dynamic_cast<MessageItem*>(ItemAt(index));
+    if (!row) return;
+    Select(index);
+    BPopUpMenu menu("Message");
+    const auto& data = row->data;
+    auto add = [&](const char* label, uint32 what) { menu.AddItem(new BMenuItem(label,new BMessage(what))); };
+    bool info = data.value("isInfo",false);
+    bool own = data.value("fromId",0) == 1;
+    int state = data.value("state",0);
+    if (!info) {
+        add("Reply",'repl');
+        add("React…",'reac');
+        add("Forward…",'fwrd');
+        add("Keep in Saved Messages",'keep');
+        if (state != 19 && state != 24) add(data.value("isPinned",false) ? "Unpin message" : "Pin message",'mpin');
+        if (own && state >= 26 && !String(data,"text").empty()) add("Edit…",'edit');
+    }
+    auto quote = data.find("quote");
+    if (quote != data.end() && quote->is_object() && quote->contains("messageId"))
+        add("Go to quoted message",'quot');
+    std::string body = String(data,"text");
+    if (!body.empty()) {
+        add("Read message text…",'txt!');
+        add("Copy text",'copy');
+        auto* links = new BMenu("Open link");
+        size_t start = 0;
+        while (links->CountItems() < 12 && (start = body.find("http",start)) != std::string::npos) {
+            if (body.compare(start,7,"http://") && body.compare(start,8,"https://")) { start += 4; continue; }
+            size_t end = body.find_first_of(" \t\r\n<>\"'",start);
+            if (end == std::string::npos) end = body.size();
+            auto url = body.substr(start,end - start);
+            start = end;
+            while (!url.empty() && std::string_view(".,;:!?)]}").find(url.back()) != std::string_view::npos) url.pop_back();
+            BUrl address(url.c_str());
+            if (!address.IsValid() || !address.HasHost()) continue;
+            auto* open = new BMessage('hurl'); open->AddString("url",url.c_str());
+            BString label(url.c_str());
+            be_plain_font->TruncateString(&label,B_TRUNCATE_END,480);
+            links->AddItem(new BMenuItem(label.String(),open));
         }
-        auto quote = data.find("quote");
-        if (quote != data.end() && quote->is_object() && quote->contains("messageId"))
-            menu.AddItem(new BMenuItem("Go to quoted message",new BMessage('quot')),1);
-        BMenuItem* chosen = menu.Go(ConvertToScreen(point));
-        if (chosen) Window()->PostMessage(chosen->Message());
-    } else BListView::MouseDown(point);
+        if (links->CountItems()) menu.AddItem(links); else delete links;
+    }
+    std::string download = String(data,"downloadState");
+    if (download == "Available" || download == "Failure") add("Download attachment",'down');
+    if (!String(data,"file").empty()) {
+        if (row->HasPreview()) add("Preview image…",'view');
+        add("Open attachment externally…",'open');
+        add("Save attachment…",'save');
+    }
+    if (own && state == 24) add("Retry sending",'retr');
+    menu.AddSeparatorItem();
+    add("Message details…",'info');
+    add("Delete…",'dele');
+    if (auto* chosen = menu.Go(ConvertToScreen(point))) Window()->PostMessage(chosen->Message());
 }
 FormWindow::FormWindow(const char* title, const char* explanation, std::vector<FormField> fields,
     BMessenger target, BMessage result, const char* action)

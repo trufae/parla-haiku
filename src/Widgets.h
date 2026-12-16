@@ -31,7 +31,8 @@ private:
 };
 class MessageItem : public BListItem {
 public:
-    explicit MessageItem(Json data);
+    explicit MessageItem(Json data, bool dayMarker = false);
+    static int64 Day(const Json& data);
     void Update(BView* owner, const BFont* font) override;
     void DrawItem(BView* owner, BRect rect, bool complete = false) override;
     Json data;
@@ -40,7 +41,7 @@ public:
     bool previewsEnabled = true;
 private:
     std::vector<std::string> fLines;
-    std::string fHeading, fTime;
+    std::string fHeading, fTime, fDate;
     bool fOutgoing = false;
     float fLineHeight = 18, fMediaHeight = 0;
 };
@@ -49,6 +50,9 @@ public:
     MessageList();
     void FrameResized(float width, float height) override;
     void MouseDown(BPoint point) override;
+    void KeyDown(const char* bytes, int32 count) override;
+private:
+    void ShowActions(int32 index, BPoint point);
 };
 struct FormField { const char* label; std::string value; bool secret = false; };
 class FormWindow : public BWindow {

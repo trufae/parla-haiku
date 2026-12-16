@@ -148,6 +148,9 @@ def main():
             assert contact not in call('get_chat_contacts',account,group)
             call('leave_group',account,group)
             assert not call('get_full_chat_by_id',account,group)['selfInGroup']
+            call('delete_messages_for_all',account,[message])
+            assert message not in call('get_message_ids',account,chat,False,False)
+            assert forwarded in call('get_message_ids',account,notes,False,False)
             # Deleting an active scheduler must release it and leave other profiles usable.
             call('remove_account',account)
             call('select_account',other)

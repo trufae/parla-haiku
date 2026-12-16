@@ -17,6 +17,7 @@
 #include <ScrollView.h>
 #include <SplitView.h>
 #include <StringItem.h>
+#include <Url.h>
 #include <fstream>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -126,6 +127,7 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(profile,"Diagnostics…",'diag','D');
     MenuItem(profile,"Quit",B_QUIT_REQUESTED,'Q');
     auto* editMenu = new BMenu("Edit"); menu->AddItem(editMenu);
+    MenuItem(editMenu,"Undo",B_UNDO,'Z'); editMenu->AddSeparatorItem();
     MenuItem(editMenu,"Cut",B_CUT,'X'); MenuItem(editMenu,"Copy",B_COPY,'C');
     MenuItem(editMenu,"Paste",B_PASTE,'V'); MenuItem(editMenu,"Select all",B_SELECT_ALL,'A');
     auto* chat = new BMenu("Chat"); menu->AddItem(chat);
@@ -163,6 +165,7 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(message,"Pin / unpin message",'mpin');
     MenuItem(message,"Insert emoji…",'emoj','E');
     MenuItem(message,"Attach sticker…",'astk'); MenuItem(message,"Copy text",'copy');
+    MenuItem(message,"Read message text…",'txt!');
     MenuItem(message,"Edit…",'edit'); MenuItem(message,"React…",'reac');
     MenuItem(message,"Download attachment",'down');
     MenuItem(message,"Open attachment",'open','O'); MenuItem(message,"Save attachment…",'save');
@@ -572,6 +575,7 @@ void MainWindow::ResetChat() {
     fTitle->SetText("Select a conversation");
 }
 void MainWindow::RefreshChats() {
+    fChatSearchAt = 0;
     if (!fReady || !fAccount) return;
     uint32 account = fAccount; uint64_t request = ++fChatRequest;
     std::string query = fSearch->Text();
@@ -918,13 +922,17 @@ void MainWindow::RefreshMessages(HistoryMove move, uint32 target, bool selectTar
                 anchor = item->data.value("id",0u); offset = bounds.top - fMessages->ItemFrame(top).top;
             }
             Clear(fMessages); int32 anchorIndex = -1, selected = -1, jumpIndex = -1;
+            int64 day = -1;
             for (const auto& id : ids) {
                 std::string key = std::to_string(id.get<uint32>());
                 if (!objects.contains(key) || String(objects[key],"kind") != "message") continue;
                 if (id == anchor) anchorIndex = fMessages->CountItems();
                 if (id == selection) selected = fMessages->CountItems();
                 if (target && id == target) jumpIndex = fMessages->CountItems();
-                auto* item = new MessageItem(objects[key]); item->previewsEnabled = fShowPreviews;
+                int64 nextDay = MessageItem::Day(objects[key]);
+                auto* item = new MessageItem(objects[key],nextDay != day && nextDay >= 0);
+                day = nextDay;
+                item->previewsEnabled = fShowPreviews;
                 fMessages->AddItem(item);
             }
             if (selectTarget && jumpIndex >= 0) { selected = jumpIndex; fMessages->MakeFocus(); }
@@ -1232,8 +1240,10 @@ void MainWindow::MessageReceived(BMessage* message) try {
     auto selected = SelectedMessage();
     uint32 selectedId = selected.value("id",0u);
     switch (message->what) {
-    case B_CUT: case B_COPY: case B_PASTE: case B_SELECT_ALL:
-        if (CurrentFocus()) CurrentFocus()->MessageReceived(message);
+    case B_CUT: case B_COPY: case B_PASTE: case B_SELECT_ALL: case B_UNDO:
+        if (auto* editor = dynamic_cast<BTextView*>(CurrentFocus())) editor->MessageReceived(message);
+        else if (message->what == B_COPY && CurrentFocus() == fMessages && selectedId)
+            Copy(String(selected,"text"));
         break;
     case 'boot': Start(); break;
     case kRPC: {
@@ -1253,6 +1263,7 @@ void MainWindow::MessageReceived(BMessage* message) try {
     }
     case 'tick': {
         if (fDraftSaveAt && system_time() >= fDraftSaveAt) SaveDraft();
+        if (fChatSearchAt && system_time() >= fChatSearchAt) RefreshChats();
         auto output = fRpc.TakeDiagnostics();
         if (!output.empty()) Log("Server stderr: " + output);
         if (fLogChanged) {
@@ -1293,7 +1304,7 @@ void MainWindow::MessageReceived(BMessage* message) try {
     }
     case 'err!': (new BAlert("Last error",fLastError.empty() ? "No errors reported" : fLastError.c_str(),"OK"))->Go(nullptr); break;
     case 'acct': SelectAccount(account); break;
-    case 'srch': RefreshChats(); break;
+    case 'srch': ++fChatRequest; fChatSearchAt = system_time() + 180000; break;
     case 'chat': {
         auto* item = dynamic_cast<ChatItem*>(fChats->ItemAt(fChats->CurrentSelection()));
         if (item) SelectChat(item->id,0,item->Unread() != 0);
@@ -1630,6 +1641,15 @@ void MainWindow::MessageReceived(BMessage* message) try {
         break;
     }
     case 'copy': if (selectedId) Copy(String(selected,"text")); break;
+    case 'txt!':
+        if (selectedId && !String(selected,"text").empty()) ShowTextWindow("Message text",String(selected,"text"));
+        break;
+    case 'hurl': {
+        BUrl url(Field(*message,"url"));
+        if (url.IsValid() && url.HasHost() && (url.Protocol() == "https" || url.Protocol() == "http"))
+            if (url.OpenWithPreferredApplication(false) != B_OK) ShowError("Could not open this link");
+        break;
+    }
     case 'down':
         if (selectedId) Call("download_full_message",Json::array({fAccount,selectedId}),[this](const Json& result) {
             if (result.is_null()) { fStatus->SetText("Attachment download queued"); RefreshMessages(); }
@@ -1644,11 +1664,9 @@ void MainWindow::MessageReceived(BMessage* message) try {
             });
         break;
     case 'info':
-        if (selectedId) Form("Message details","Message and encryption metadata",{{"Sender:",String(selected.value("sender",Json::object()),"displayName")},
-            {"Contact ID:",std::to_string(selected.value("fromId",0))},
-            {"State:",std::to_string(selected.value("state",0))},
-            {"Encrypted:",selected.value("showPadlock",false) ? "Yes" : "No"},
-            {"Error:",String(selected,"error")}},'noop',"Close");
+        if (account && selectedId) Call("get_message_info",Json::array({account,selectedId}),[this,account](const Json& info) {
+            if (account == fAccount && info.is_string()) ShowTextWindow("Message details",info.get<std::string>());
+        });
         break;
     case 'edit':
         if (selectedId && selected.value("fromId",0) == 1)
@@ -1724,12 +1742,32 @@ void MainWindow::MessageReceived(BMessage* message) try {
         if (selectedId && selected.value("fromId",0) == 1 && selected.value("state",0) == 24)
             Call("resend_messages",Json::array({fAccount,Json::array({selectedId})}),[this](const Json&){ RefreshMessages(); });
         break;
-    case 'dele':
-        if (selectedId && (new BAlert("Delete message","Delete this message from this device?","Cancel","Delete"))->Go() == 1)
-            Call("delete_messages",Json::array({fAccount,Json::array({selectedId})}),[this](const Json& result) {
-                if (result.is_null()) { UpdatePins(); RefreshMessages(); }
+    case 'dele': {
+        if (!account || !selectedId) break;
+        const bool everyone = selected.value("fromId",0) == 1 && selected.value("showPadlock",false)
+            && !selected.value("isInfo",false) && selected.value("state",0) >= 26;
+        auto* alert = new BAlert("Delete message",
+            everyone ? "Delete this message for your profile, or request deletion for everyone in the conversation?"
+                : "Delete this message from your profile and linked devices?",
+            "Cancel","Delete for me",everyone ? "Delete for everyone" : nullptr,
+            B_WIDTH_AS_USUAL,B_WARNING_ALERT);
+        alert->SetShortcut(0,B_ESCAPE);
+        auto* result = new BMessage('dmok');
+        result->AddUInt32("account",account); result->AddUInt32("chat",chat); result->AddUInt32("message",selectedId);
+        alert->Go(new BInvoker(result,BMessenger(this)));
+        break;
+    }
+    case 'dmok': {
+        int32 action = message->GetInt32("which",0);
+        if (!account || !msgid || (action != 1 && action != 2)) break;
+        Call(action == 2 ? "delete_messages_for_all" : "delete_messages",Json::array({account,Json::array({msgid})}),
+            [this,account,chat](const Json& result) {
+                if (!result.is_null() || account != fAccount) return;
+                RefreshChats();
+                if (chat == fChat) { UpdatePins(); RefreshMessages(); }
             });
         break;
+    }
     case 'save': {
         if (!selectedId) break;
         BMessage result('svfl'); result.AddUInt32("account",fAccount); result.AddUInt32("message",selectedId);

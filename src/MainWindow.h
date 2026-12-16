@@ -87,6 +87,7 @@ private:
     bool fNotifications = true, fShiftToSend = false;
     float fComposeHeight = 0;
     bigtime_t fDraftSaveAt = 0;
+    bigtime_t fChatSearchAt = 0;
     std::string fQuoteText;
     Json fAttachments = Json::array();
     BButton *fSend, *fAttach, *fAccept, *fOlder, *fNewer, *fLatest, *fArchiveButton, *fPinned;
