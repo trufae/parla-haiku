@@ -52,6 +52,23 @@ void Copy(const std::string& text) {
         be_clipboard->Commit(); be_clipboard->Unlock();
     }
 }
+Json DraftAttachments(const Json& draft) {
+    Json list = Json::array();
+    auto attachments = draft.find("attachments");
+    if (attachments != draft.end() && attachments->is_array()) {
+        for (const auto& attachment : *attachments)
+            if (!String(attachment,"file").empty()) list.push_back(attachment);
+    } else {
+        auto file = String(draft,"file");
+        if (!file.empty()) list.push_back({{"file",file},{"type",String(draft,"attachmentType")}});
+    }
+    return list;
+}
+std::string AttachmentLabel(const Json& attachment) {
+    BPath path(String(attachment,"file").c_str());
+    return std::string(String(attachment,"type") == "Sticker" ? "Sticker: " : "")
+        + (path.Leaf() ? path.Leaf() : "File");
+}
 }
 MainWindow::MainWindow(bool smokeTest)
     : BWindow(BRect(100,80,1100,780), kAppName, B_TITLED_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS),
@@ -81,6 +98,8 @@ MainWindow::MainWindow(bool smokeTest)
                 && draft["chat"].get<uint64_t>() > 0 && draft["chat"].get<uint64_t>() <= UINT32_MAX) {
                 if (!draft.contains("quote") || !draft["quote"].is_number_unsigned()
                     || draft["quote"].get<uint64_t>() > UINT32_MAX) draft["quote"] = 0u;
+                draft["attachments"] = DraftAttachments(draft);
+                draft.erase("file"); draft.erase("attachmentType");
                 fDrafts[{draft["account"].get<uint32>(),draft["chat"].get<uint32>()}] = draft;
             }
     }
@@ -187,10 +206,11 @@ MainWindow::MainWindow(bool smokeTest)
     fCancelReply = new BButton("cancelReply","×",new BMessage('crep'));
     fCancelReply->SetToolTip("Cancel reply");
     fRemoveAttachment = new BButton("removeAttachment","×",new BMessage('catt'));
-    fRemoveAttachment->SetToolTip("Remove attachment");
+    fRemoveAttachment->SetToolTip("Remove all attachments");
+    fReviewAttachments = new BButton("reviewAttachments","Review…",new BMessage('arev'));
     auto* draftBar = new BGroupView(B_HORIZONTAL); fDraftBar = draftBar;
     auto* replyBar = new BGroupView(B_HORIZONTAL); fReplyBar = replyBar;
-    BLayoutBuilder::Group<>(draftBar,B_HORIZONTAL).Add(fDraftLabel,1).Add(fRemoveAttachment,0);
+    BLayoutBuilder::Group<>(draftBar,B_HORIZONTAL).Add(fDraftLabel,1).Add(fReviewAttachments,0).Add(fRemoveAttachment,0);
     BLayoutBuilder::Group<>(replyBar,B_HORIZONTAL).Add(fReplyLabel,1).Add(fCancelReply,0);
     auto* conversation = new BGroupView(B_VERTICAL);
     BLayoutBuilder::Group<>(conversation,B_VERTICAL).SetInsets(B_USE_DEFAULT_SPACING)
@@ -358,12 +378,12 @@ void MainWindow::SaveDraft() {
     fDraftSaveAt = 0;
     if (!fAccount || !fChat) return;
     auto key = std::make_pair(fAccount,fChat);
-    if (!fComposer->TextLength() && fAttachment.empty() && !fQuote) {
+    if (!fComposer->TextLength() && fAttachments.empty() && !fQuote) {
         if (fDrafts.erase(key)) WriteDrafts();
         return;
     }
     Json draft = {{"account",fAccount},{"chat",fChat},{"text",fComposer->Text()},
-        {"file",fAttachment},{"quote",fQuote},{"quoteText",fQuoteText},{"attachmentType",fAttachmentType}};
+        {"attachments",fAttachments},{"quote",fQuote},{"quoteText",fQuoteText}};
     if (auto old = fDrafts.find(key); old != fDrafts.end() && old->second == draft) return;
     fDrafts[key] = std::move(draft);
     WriteDrafts();
@@ -377,7 +397,9 @@ void MainWindow::UpdateComposerHeight() {
 }
 void MainWindow::WriteDrafts() {
     Json all = Json::array();
-    for (const auto& d : fDrafts) if (!String(d.second,"text").empty() || !String(d.second,"file").empty() || d.second.value("quote",0u)) all.push_back(d.second);
+    for (const auto& d : fDrafts)
+        if (!String(d.second,"text").empty() || !d.second.at("attachments").empty() || d.second.value("quote",0u))
+            all.push_back(d.second);
     std::string temp = fSettings + "/drafts.json.tmp";
     { std::ofstream file(temp); file << all.dump(); if (!file) { ShowError("Cannot save draft"); return; } }
     chmod(temp.c_str(),0600);
@@ -406,13 +428,13 @@ void MainWindow::SelectAccount(uint32 id, bool force) {
 }
 void MainWindow::DraftLabel() {
     if (!fQuote) fQuoteText.clear();
-    if (fAttachment.empty()) fAttachmentType.clear();
-    BPath file(fAttachment.c_str());
-    fDraftLabel->SetText((std::string(fAttachmentType == "Sticker" ? "Sticker: " : "Attachment: ")
-        + (file.Leaf() ? file.Leaf() : "")).c_str());
+    std::string label;
+    if (fAttachments.size() == 1) label = AttachmentLabel(fAttachments.front());
+    else if (!fAttachments.empty()) label = std::to_string(fAttachments.size()) + " attachments";
+    fDraftLabel->SetText(label.c_str());
     fReplyLabel->SetText(("Replying to: " + (fQuoteText.empty() ? "message" : fQuoteText)).c_str());
-    if (fAttachment.empty() && !fDraftBar->IsHidden()) fDraftBar->Hide();
-    if (!fAttachment.empty() && fDraftBar->IsHidden()) fDraftBar->Show();
+    if (fAttachments.empty() && !fDraftBar->IsHidden()) fDraftBar->Hide();
+    if (!fAttachments.empty() && fDraftBar->IsHidden()) fDraftBar->Show();
     if (!fQuote && !fReplyBar->IsHidden()) fReplyBar->Hide();
     if (fQuote && fReplyBar->IsHidden()) fReplyBar->Show();
 }
@@ -540,7 +562,7 @@ void MainWindow::ResetChat() {
     fChat = fQuote = fKeepUnread = 0; ++fGeneration;
     fRefreshing = fRefreshAgain = false;
     fHistoryEnd = 0;
-    fAttachment.clear(); fAttachmentType.clear(); fComposer->SetText("");
+    fAttachments.clear(); fComposer->SetText("");
     DraftLabel(); Clear(fMessages); SetComposeEnabled(false);
     if (!fAccept->IsHidden()) fAccept->Hide();
     if (!fOlder->IsHidden()) fOlder->Hide();
@@ -817,6 +839,7 @@ void MainWindow::GroupAction(uint32 account, uint32 chat, uint32 action) {
 void MainWindow::SetComposeEnabled(bool enabled) {
     fEmoji->SetEnabled(enabled && !fSending);
     fCancelReply->SetEnabled(enabled && !fSending); fRemoveAttachment->SetEnabled(enabled && !fSending);
+    fReviewAttachments->SetEnabled(enabled && !fSending);
     fCanSend = enabled; fComposer->MakeEditable(enabled && !fSending);
     fSend->SetEnabled(enabled && !fSending); fAttach->SetEnabled(enabled && !fSending);
 }
@@ -828,13 +851,7 @@ void MainWindow::SelectChat(uint32 id, uint32 target, bool unread) {
     }
     SaveDraft(); ResetChat(); fChat = id; UpdatePins();
     fTitle->SetText("Loading conversation…");
-    auto draft = fDrafts.find({fAccount,fChat});
-    if (draft != fDrafts.end()) {
-        fComposer->SetText(String(draft->second,"text").c_str());
-        fAttachment = String(draft->second,"file"); fQuote = draft->second.value("quote",0u);
-        fQuoteText = String(draft->second,"quoteText"); fAttachmentType = String(draft->second,"attachmentType");
-    }
-    DraftLabel();
+    RestoreDraft();
     if (unread && !target) {
         fRefreshing = true;
         Call("get_first_unread_message_of_chat",Json::array({fAccount,id}),
@@ -844,6 +861,17 @@ void MainWindow::SelectChat(uint32 id, uint32 target, bool unread) {
                 RefreshMessages(HistoryMove::Keep,first.is_number_unsigned() ? first.get<uint32>() : 0u);
             });
     } else RefreshMessages(HistoryMove::Keep,target,target != 0);
+}
+void MainWindow::RestoreDraft() {
+    auto draft = fDrafts.find({fAccount,fChat});
+    if (draft == fDrafts.end()) {
+        fComposer->SetText(""); fAttachments.clear(); fQuote = 0; fQuoteText.clear();
+    } else {
+        fComposer->SetText(String(draft->second,"text").c_str());
+        fAttachments = draft->second.at("attachments"); fQuote = draft->second.value("quote",0u);
+        fQuoteText = String(draft->second,"quoteText");
+    }
+    DraftLabel();
 }
 void MainWindow::RefreshMessages(HistoryMove move, uint32 target, bool selectTarget) {
     if (!fAccount || !fChat) return;
@@ -999,26 +1027,47 @@ void MainWindow::Connection(uint32 account) {
     },20);
 }
 void MainWindow::Send() {
-    if (!fReady || !fCanSend || fSending || (!fComposer->TextLength() && fAttachment.empty())) return;
-    uint32 account = fAccount, chat = fChat;
-    Json data = {{"text",fComposer->Text()}};
-    if (!fAttachment.empty()) {
-        data["file"] = fAttachment;
-        if (fAttachmentType == "Sticker") data["viewtype"] = "Sticker";
-    }
-    if (fQuote) data["quotedMessageId"] = fQuote;
+    if (!fReady || !fCanSend || fSending || (!fComposer->TextLength() && fAttachments.empty())) return;
     SaveDraft(); fSending = true; SetComposeEnabled(fCanSend); fStatus->SetText("Sending…");
-    Call("send_msg",Json::array({account,chat,data}),[this,account,chat](const Json& result) {
-        fSending = false;
-        const bool current = account == fAccount && chat == fChat;
-        if (result.is_number()) {
-            if (current) {
-                fComposer->SetText(""); fQuote = 0; fAttachment.clear(); SaveDraft();
-                DraftLabel(); fStatus->SetText("Message queued · waiting for server");
-            } else if (fDrafts.erase({account,chat})) WriteDrafts();
+    SendNext(fAccount,fChat);
+}
+
+void MainWindow::SendNext(uint32 account, uint32 chat) {
+    auto key = std::make_pair(account,chat);
+    auto draft = fDrafts.find(key);
+    if (draft == fDrafts.end() || fDeletingAccounts.count(account)) { FinishSend(account,chat); return; }
+    Json data = {{"text",String(draft->second,"text")}};
+    const auto& attachments = draft->second.at("attachments");
+    if (!attachments.empty()) {
+        data["file"] = String(attachments.front(),"file");
+        auto type = String(attachments.front(),"type");
+        if (!type.empty()) data["viewtype"] = type;
+    }
+    uint32 quote = draft->second.value("quote",0u);
+    if (quote) data["quotedMessageId"] = quote;
+    Call("send_msg",Json::array({account,chat,data}),[this,account,chat,key](const Json& result) {
+        auto sent = fDrafts.find(key);
+        if (!result.is_number_unsigned() || sent == fDrafts.end()) { FinishSend(account,chat); return; }
+        auto& pending = sent->second.at("attachments");
+        if (!pending.empty()) pending.erase(pending.begin());
+        bool more = !pending.empty();
+        if (more) {
+            sent->second["text"] = ""; sent->second["quote"] = 0u; sent->second["quoteText"] = "";
+        } else fDrafts.erase(sent);
+        WriteDrafts();
+        if (account == fAccount && chat == fChat) RestoreDraft();
+        if (more) SendNext(account,chat);
+        else {
+            if (account == fAccount && chat == fChat) fStatus->SetText("Message queued · waiting for server");
+            FinishSend(account,chat);
         }
-        SetComposeEnabled(fCanSend); RefreshChats(); if (current) RefreshMessages();
     });
+}
+
+void MainWindow::FinishSend(uint32 account, uint32 chat) {
+    fSending = false;
+    SetComposeEnabled(fCanSend); RefreshChats();
+    if (account == fAccount && chat == fChat) RefreshMessages();
 }
 Json MainWindow::SelectedMessage() const {
     auto* item = dynamic_cast<MessageItem*>(fMessages->ItemAt(fMessages->CurrentSelection()));
@@ -1506,23 +1555,50 @@ void MainWindow::MessageReceived(BMessage* message) try {
         if (!fCanSend || fSending) break;
         BMessage result(B_REFS_RECEIVED); result.AddBool("sticker",message->what == 'astk'); result.AddUInt64("generation",fGeneration); result.AddUInt32("account",fAccount); result.AddUInt32("chat",fChat);
         BMessenger target(this);
-        fPanel = std::make_unique<BFilePanel>(B_OPEN_PANEL,&target,nullptr,B_FILE_NODE,false,&result); fPanel->Show(); break;
+        fPanel = std::make_unique<BFilePanel>(B_OPEN_PANEL,&target,nullptr,B_FILE_NODE,true,&result); fPanel->Show(); break;
     }
     case B_SIMPLE_DATA: case B_REFS_RECEIVED: {
         if (!fCanSend || fSending || account != fAccount || chat != fChat
             || message->GetUInt64("generation",fGeneration) != fGeneration) break;
-        entry_ref ref; BPath path;
-        if (message->FindRef("refs",&ref) == B_OK && BEntry(&ref,true).GetPath(&path) == B_OK) {
-            BEntry entry(path.Path());
-            if (!entry.IsFile()) { ShowError("Only regular files can be attached"); break; }
-            fAttachment = path.Path(); fAttachmentType = message->GetBool("sticker",false) ? "Sticker" : "";
-            DraftLabel(); SaveDraft();
+        entry_ref ref;
+        bool skipped = false;
+        for (int32 i = 0; message->FindRef("refs",i,&ref) == B_OK; ++i) {
+            BEntry entry(&ref,true); BPath path;
+            if (!entry.IsFile() || entry.GetPath(&path) != B_OK) { skipped = true; continue; }
+            Json item = {{"file",path.Path()},{"type",message->GetBool("sticker",false) ? "Sticker" : ""}};
+            if (std::find(fAttachments.begin(),fAttachments.end(),item) == fAttachments.end())
+                fAttachments.push_back(std::move(item));
         }
+        DraftLabel(); SaveDraft();
+        if (skipped) fStatus->SetText("Some items were skipped. Attach regular files.");
+        break;
+    }
+    case 'arev': {
+        if (!fCanSend || fSending || fAttachments.empty()) break;
+        BMessage result('arok');
+        result.AddUInt64("generation",fGeneration);
+        std::vector<Choice> choices;
+        for (const auto& attachment : fAttachments) {
+            result.AddString("file",String(attachment,"file").c_str());
+            result.AddString("type",String(attachment,"type").c_str());
+            choices.push_back({AttachmentLabel(attachment),uint32(choices.size())});
+        }
+        new ChoiceWindow("Draft attachments",std::move(choices),BMessenger(this),result,"Remove");
+        break;
+    }
+    case 'arok': {
+        if (fSending || message->GetUInt64("generation",0) != fGeneration) break;
+        uint32 index = message->GetUInt32("choice",UINT32_MAX);
+        const char *path = nullptr, *type = nullptr;
+        if (index >= INT32_MAX || message->FindString("file",index,&path) != B_OK
+            || message->FindString("type",index,&type) != B_OK) break;
+        auto item = std::find(fAttachments.begin(),fAttachments.end(),Json{{"file",path},{"type",type}});
+        if (item != fAttachments.end()) { fAttachments.erase(item); DraftLabel(); SaveDraft(); }
         break;
     }
     case 'crep': case 'catt': case 'clra':
         if (fSending) break;
-        if (message->what != 'crep') fAttachment.clear();
+        if (message->what != 'crep') fAttachments.clear();
         if (message->what != 'catt') fQuote = 0;
         DraftLabel(); SaveDraft(); fComposer->MakeFocus(); break;
     case 'repl':

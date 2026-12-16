@@ -113,6 +113,17 @@ void Composer::MessageReceived(BMessage* message) {
     }
     BTextView::MessageReceived(message);
 }
+void Composer::Paste(BClipboard* clipboard) {
+    BMessage files(B_REFS_RECEIVED);
+    if (IsEditable() && clipboard && clipboard->Lock()) {
+        BMessage* data = clipboard->Data();
+        entry_ref ref;
+        if (data) for (int32 i = 0; data->FindRef("refs",i,&ref) == B_OK; ++i) files.AddRef("refs",&ref);
+        clipboard->Unlock();
+    }
+    if (files.HasRef("refs") && Window()) Window()->PostMessage(&files);
+    else BTextView::Paste(clipboard);
+}
 MessageItem::MessageItem(Json value) : data(std::move(value)) {
     time_t when = data.value("timestamp", int64_t(0)), now = time(nullptr);
     char date[64] = ""; tm local{}, today{}; localtime_r(&now, &today);

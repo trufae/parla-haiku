@@ -19,6 +19,7 @@ public:
     Composer();
     void KeyDown(const char* bytes, int32 count) override;
     void MessageReceived(BMessage* message) override;
+    void Paste(BClipboard* clipboard) override;
     void FrameResized(float width, float height) override;
     void SetShiftToSend(bool enabled);
     float ComposeHeight() const;

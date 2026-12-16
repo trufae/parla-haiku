@@ -39,6 +39,7 @@ public:
             memset(bitmap->Bits(),255,bitmap->BitsLength());
             BBitmapStream stream(bitmap); BFile file(image.c_str(),B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
             CHECK(BTranslatorRoster::Default()->Translate(&stream,nullptr,nullptr,&file,B_PNG_FORMAT) == B_OK);
+            std::ofstream(std::string(getenv("PARLA_SETTINGS_PATH")) + "/note.txt") << "Second attachment";
             setenv("PARLA_TEST_IMAGE",image.c_str(),1);
             fWindow = new MainWindow(); fWindow->Show();
             BMessage tick('test');
@@ -205,9 +206,14 @@ private:
             for (const auto& draft : drafts) if (draft["account"] == 9 && draft["chat"] == 42) saved = draft["quote"] == 98;
             CHECK(saved);
             entry_ref ref; CHECK(get_ref_for_path(getenv("PARLA_TEST_IMAGE"),&ref) == B_OK);
-            BMessage attach(B_REFS_RECEIVED); attach.AddRef("refs",&ref); fWindow->PostMessage(&attach); ++fAction;
+            BMessage attach(B_REFS_RECEIVED); attach.AddRef("refs",&ref);
+            std::string note = std::string(getenv("PARLA_SETTINGS_PATH")) + "/note.txt";
+            CHECK(get_ref_for_path(note.c_str(),&ref) == B_OK);
+            attach.AddRef("refs",&ref); fWindow->PostMessage(&attach); ++fAction;
         } else if (fAction == 2) {
             CHECK(!fWindow->FindView("reply")->IsHidden()); CHECK(!fWindow->FindView("draft")->IsHidden());
+            auto* draft = dynamic_cast<BStringView*>(fWindow->FindView("draft"));
+            CHECK(draft && std::string(draft->Text()) == "2 attachments");
             fWindow->PostMessage('catt'); fWindow->PostMessage('reac'); ++fAction;
         } else if (fAction == 3) {
             CHECK(fWindow->FindView("draft")->IsHidden()); CHECK(!fWindow->FindView("reply")->IsHidden());
@@ -323,6 +329,7 @@ int main(int argc, char** argv) {
     AccountsTest app; app.Run();
     if (!app.status) puts("accounts: new/link/email forms, selected-account defaults, null settings, invalid drafts and exception recovery OK");
     unlink((settings + "/drafts.json").c_str()); unlink((settings + "/window").c_str());
+    unlink((settings + "/photo.png").c_str()); unlink((settings + "/note.txt").c_str());
     unlink(log.c_str()); rmdir(settings.c_str()); rmdir((root + "/accounts").c_str()); rmdir(root.c_str());
     return app.status;
 }

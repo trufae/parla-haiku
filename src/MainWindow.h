@@ -48,6 +48,9 @@ private:
     void ShowArchived(bool archived);
     void Events();
     void Send();
+    void SendNext(uint32 account, uint32 chat);
+    void FinishSend(uint32 account, uint32 chat);
+    void RestoreDraft();
     void SaveDraft();
     void SaveSettings();
     void UpdateComposerHeight();
@@ -78,13 +81,14 @@ private:
     BMenuItem* fArchivedMenu;
     BStringView *fTitle, *fStatus, *fDraftLabel, *fReplyLabel;
     BView *fDraftBar, *fReplyBar;
-    BButton *fEmoji, *fCancelReply, *fRemoveAttachment;
+    BButton *fEmoji, *fCancelReply, *fRemoveAttachment, *fReviewAttachments;
     std::unique_ptr<MediaPreview> fPreviews;
     bool fShowPreviews = true;
     bool fNotifications = true, fShiftToSend = false;
     float fComposeHeight = 0;
     bigtime_t fDraftSaveAt = 0;
-    std::string fQuoteText, fAttachmentType;
+    std::string fQuoteText;
+    Json fAttachments = Json::array();
     BButton *fSend, *fAttach, *fAccept, *fOlder, *fNewer, *fLatest, *fArchiveButton, *fPinned;
     std::unique_ptr<BFilePanel> fPanel;
     std::unique_ptr<BMessageRunner> fPulse;
@@ -107,7 +111,7 @@ private:
     bool fResultArchived = false;
     std::string fResultTitle;
     std::vector<uint32> fResultIDs;
-    std::string fAttachment, fSettings;
+    std::string fSettings;
     std::string fLastError, fLog, fAccountsPath, fStartup;
     std::set<uint32> fSetupAccounts, fRelayPending;
     BMessenger fDiagnosticsWindow, fImageWindow;
