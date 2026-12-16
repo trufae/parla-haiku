@@ -19,6 +19,21 @@ std::string String(const Json& value, const char* key, const std::string& fallba
     auto i = value.find(key);
     return i != value.end() && i->is_string() ? i->get<std::string>() : fallback;
 }
+void ShowTextWindow(const char* title, const std::string& text) {
+    auto* window = new BWindow(BRect(0,0,490,320),title,B_TITLED_WINDOW,
+        B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE);
+    auto* body = new BTextView("details",B_WILL_DRAW | B_NAVIGABLE);
+    body->MakeEditable(false);
+    body->SetText(text.c_str());
+    body->SetExplicitMinSize(BSize(300,130));
+    auto* close = new BButton("close","Close",new BMessage(B_QUIT_REQUESTED));
+    BLayoutBuilder::Group<>(window,B_VERTICAL).SetInsets(B_USE_WINDOW_SPACING)
+        .Add(new BScrollView("detailsScroll",body,0,false,true),1)
+        .AddGroup(B_HORIZONTAL).AddGlue().Add(close).End();
+    window->SetDefaultButton(close);
+    window->CenterOnScreen();
+    window->Show();
+}
 Composer::Composer() : BTextView("message", B_WILL_DRAW | B_NAVIGABLE) {
     SetWordWrap(true); SetViewUIColor(B_DOCUMENT_BACKGROUND_COLOR);
     SetLowUIColor(B_DOCUMENT_BACKGROUND_COLOR);
@@ -207,7 +222,8 @@ void FormWindow::MessageReceived(BMessage* message) {
 
 ChatItem::ChatItem(const Json& data) : id(data.value("id", 0u)),
     fName(String(data,"name")), fPreview(String(data,"summaryText2")),
-    fUnread(data.value("freshMessageCounter",0u)) {
+    fUnread(data.value("freshMessageCounter",0u)), fArchived(data.value("isArchived",false)),
+    fPinned(data.value("isPinned",false)), fMuted(data.value("isMuted",false)) {
     if (data.value("isSelfTalk",false) && (fPreview.empty() || fPreview == "No messages.")) fPreview = "Private notes to yourself";
     if (data.value("isDeviceTalk",false) && (fPreview.empty() || fPreview == "No messages.")) fPreview = "Notices from Chatmail";
     auto path = String(data,"avatarPath");
@@ -218,7 +234,22 @@ ChatItem::ChatItem(const Json& data) : id(data.value("id", 0u)),
     size_t end = 1;
     while (end < fName.size() && (static_cast<unsigned char>(fName[end]) & 0xc0) == 0x80) ++end;
     fInitial = fName.substr(0,end);
+    std::string sender = String(data,"summaryText1");
+    if (!sender.empty() && !fPreview.empty()) fPreview = sender + ": " + fPreview;
     if (data.value("isContactRequest",false)) fPreview = "Contact request · " + fPreview;
+    if (fPinned) fPreview = "Pinned · " + fPreview;
+    if (fMuted) fPreview = "Muted · " + fPreview;
+    auto updated = data.find("lastUpdated");
+    if (updated != data.end() && updated->is_number_integer()) {
+        time_t when = updated->get<int64_t>() / 1000, now = time(nullptr);
+        tm local{}, today{};
+        char date[32];
+        if (localtime_r(&now,&today) && localtime_r(&when,&local)) {
+            const char* format = local.tm_year == today.tm_year && local.tm_yday == today.tm_yday
+                ? "%H:%M" : (when <= now && difftime(now,when) < 6 * 86400 ? "%a" : "%x");
+            if (strftime(date,sizeof date,format,&local)) fTime = date;
+        }
+    }
 }
 void ChatItem::Update(BView* owner, const BFont* font) {
     BListItem::Update(owner,font); SetHeight(std::max(54.0f, font->Size() * 3.5f));
@@ -236,12 +267,50 @@ void ChatItem::DrawItem(BView* owner, BRect rect, bool) {
     }
     owner->SetHighUIColor(IsSelected() ? B_LIST_SELECTED_ITEM_TEXT_COLOR : B_LIST_ITEM_TEXT_COLOR);
     BFont font; owner->GetFont(&font); BString name(fName.c_str()), preview(fPreview.c_str());
-    if (fUnread) name << " (" << fUnread << ")";
-    font.TruncateString(&name,B_TRUNCATE_END,std::max(20.0f,rect.Width() - 62));
-    owner->DrawString(name.String(),BPoint(rect.left + 53,rect.top + 22));
+    BFont title(font);
+    if (fUnread && !fMuted) { title = *be_bold_font; title.SetSize(font.Size()); }
+    const float left = rect.left + 53, right = rect.right - 9;
+    const float timeWidth = font.StringWidth(fTime.c_str());
+    title.TruncateString(&name,B_TRUNCATE_END,std::max(1.0f,right - left - timeWidth - 8));
+    owner->SetFont(&title);
+    owner->DrawString(name.String(),BPoint(left,rect.top + 22));
+    owner->SetFont(&font);
+    owner->DrawString(fTime.c_str(),BPoint(right - timeWidth,rect.top + 22));
     BFont small(font); small.SetSize(font.Size() * 0.88f); owner->SetFont(&small);
-    small.TruncateString(&preview,B_TRUNCATE_END,std::max(20.0f,rect.Width() - 62));
-    owner->DrawString(preview.String(),BPoint(rect.left + 53,rect.top + 42)); owner->SetFont(&font);
+    std::string unread = fUnread ? std::to_string(fUnread) : "";
+    const float badgeWidth = unread.empty() ? 0 : small.StringWidth(unread.c_str()) + 12;
+    small.TruncateString(&preview,B_TRUNCATE_END,std::max(1.0f,right - left - badgeWidth - 5));
+    owner->DrawString(preview.String(),BPoint(left,rect.top + 42));
+    if (badgeWidth) {
+        owner->SetHighUIColor(fMuted || IsSelected() ? B_PANEL_BACKGROUND_COLOR : B_LIST_SELECTED_BACKGROUND_COLOR);
+        owner->FillRoundRect(BRect(right - badgeWidth,rect.top + 29,right,rect.top + 46),6,6);
+        owner->SetHighUIColor(fMuted || IsSelected() ? B_PANEL_TEXT_COLOR : B_LIST_SELECTED_ITEM_TEXT_COLOR);
+        owner->DrawString(unread.c_str(),BPoint(right - badgeWidth + 6,rect.top + 42));
+    }
+    owner->SetFont(&font);
+}
+
+ChatList::ChatList() : BListView("chats") {}
+
+void ChatList::MouseDown(BPoint point) {
+    uint32 buttons = Window()->CurrentMessage()->GetUInt32("buttons",0);
+    if (!(buttons & B_SECONDARY_MOUSE_BUTTON)) { BListView::MouseDown(point); return; }
+    const auto* chat = dynamic_cast<ChatItem*>(ItemAt(IndexOf(point)));
+    if (!chat) return;
+    BPopUpMenu menu("Chat");
+    auto add = [&](const char* label, uint32 what) {
+        auto* message = new BMessage(what);
+        message->AddUInt32("chat",chat->id);
+        menu.AddItem(new BMenuItem(label,message));
+    };
+    add("Chat information…",'cinf');
+    add(chat->Unread() ? "Mark as read" : "Mark as unread",chat->Unread() ? 'crea' : 'cunr');
+    if (!chat->Archived()) add(chat->Pinned() ? "Unpin chat" : "Pin chat",chat->Pinned() ? 'cunp' : 'cpin');
+    add(chat->Muted() ? "Unmute chat" : "Mute chat",chat->Muted() ? 'cmof' : 'cmon');
+    add(chat->Archived() ? "Unarchive chat" : "Archive chat",chat->Archived() ? 'unac' : 'cark');
+    menu.AddSeparatorItem();
+    add("Delete chat…",'dcht');
+    if (auto* chosen = menu.Go(ConvertToScreen(point))) Window()->PostMessage(chosen->Message());
 }
 DiagnosticsWindow::DiagnosticsWindow(const std::string& summary, const std::string& text)
     : BWindow(BRect(30,40,820,580),"Parla diagnostics",B_TITLED_WINDOW,B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE) {

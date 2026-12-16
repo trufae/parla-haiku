@@ -76,7 +76,7 @@ MainWindow::MainWindow(bool smokeTest)
     }
     auto* menu = new BMenuBar("menu");
     auto* profile = new BMenu("Profile"); menu->AddItem(profile);
-    MenuItem(profile,"New profile…",'prof','N');
+    MenuItem(profile,"New profile…",'prof');
     MenuItem(profile,"Use existing email…",'mail');
     MenuItem(profile,"Link another device…",'link');
     profile->AddSeparatorItem();
@@ -98,12 +98,19 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(editMenu,"Cut",B_CUT,'X'); MenuItem(editMenu,"Copy",B_COPY,'C');
     MenuItem(editMenu,"Paste",B_PASTE,'V'); MenuItem(editMenu,"Select all",B_SELECT_ALL,'A');
     auto* chat = new BMenu("Chat"); menu->AddItem(chat);
-    MenuItem(chat,"New chat…",'newc','J'); MenuItem(chat,"New group…",'newg');
+    MenuItem(chat,"New chat…",'newc','N'); MenuItem(chat,"New group…",'newg','G');
     MenuItem(chat,"Join invitation…",'join'); MenuItem(chat,"Copy group invitation",'ginv');
     MenuItem(chat,"Add group member…",'memb');
     chat->AddSeparatorItem();
-    MenuItem(chat,"Archive / unarchive",'arch');
-    MenuItem(chat,"Show archived chats",'sarc'); MenuItem(chat,"Refresh",'rfrs','R');
+    MenuItem(chat,"Chat information…",'cinf','I');
+    MenuItem(chat,"Pin / unpin chat",'cptg');
+    MenuItem(chat,"Mute / unmute chat",'cmtg');
+    MenuItem(chat,"Archive / unarchive chat",'arch');
+    MenuItem(chat,"Mark as read",'crea'); MenuItem(chat,"Mark as unread",'cunr');
+    MenuItem(chat,"Delete chat…",'dcht');
+    chat->AddSeparatorItem();
+    fArchivedMenu = MenuItem(chat,"Show archived chats",'sarc');
+    MenuItem(chat,"Refresh",'rfrs','R');
     auto* message = new BMenu("Message"); menu->AddItem(message);
     MenuItem(message,"Reply",'repl');
     MenuItem(message,"Insert emoji…",'emoj','E');
@@ -111,16 +118,18 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(message,"Edit…",'edit'); MenuItem(message,"React…",'reac');
     MenuItem(message,"Download attachment",'down');
     MenuItem(message,"Open attachment",'open','O'); MenuItem(message,"Save attachment…",'save');
-    MenuItem(message,"Details…",'info','I'); MenuItem(message,"Retry sending",'retr');
+    MenuItem(message,"Details…",'info'); MenuItem(message,"Retry sending",'retr');
     MenuItem(message,"Delete…",'dele');
     fSearch = new BTextControl("search","Find chats:","",new BMessage('srch'));
     fSearch->SetModificationMessage(new BMessage('srch'));
-    fChats = new BListView("chats"); fChats->SetSelectionMessage(new BMessage('chat'));
+    fChats = new ChatList(); fChats->SetSelectionMessage(new BMessage('chat'));
     auto* chatScroll = new BScrollView("chatScroll",fChats,0,false,true);
     chatScroll->SetExplicitMinSize(BSize(200,250));
     auto* side = new BGroupView(B_VERTICAL);
+    fArchiveButton = new BButton("archive","Archived chats",new BMessage('sarc'));
     BLayoutBuilder::Group<>(side,B_VERTICAL).SetInsets(B_USE_DEFAULT_SPACING)
-        .Add(fSearch,0).Add(chatScroll,1).Add(new BButton("new","New chat…",new BMessage('newc')),0);
+        .Add(fSearch,0).Add(chatScroll,1).Add(fArchiveButton,0)
+        .Add(new BButton("new","New chat…",new BMessage('newc')),0);
     fTitle = new BStringView("title","Welcome to Parla");
     fMessages = new MessageList(); fMessages->SetInvocationMessage(new BMessage('open'));
     auto* scroll = new BScrollView("messageScroll",fMessages,0,false,true);
@@ -298,10 +307,8 @@ void MainWindow::LoadAccounts() {
             item->SetTarget(this);
         }
         if (fAccount && !ids.count(fAccount) && !fDeletingAccounts.count(fAccount)) {
-            fAccount = fChat = fQuote = 0; ++fGeneration; ++fChatRequest;
-            fRefreshing = fRefreshAgain = false;
-            fComposer->SetText(""); fAttachment.clear(); DraftLabel();
-            Clear(fChats); Clear(fMessages); ClearPreviews(); SetComposeEnabled(false);
+            fAccount = 0; ++fChatRequest;
+            ResetChat(); Clear(fChats); ClearPreviews();
         }
         if (!fAccount && !fSelecting && !ids.empty()) {
             Call("get_selected_account_id",Json::array(),[this,ids,request](const Json& selected) {
@@ -337,11 +344,8 @@ void MainWindow::SelectAccount(uint32 id, bool force) {
         fSelecting = false;
         if (fDesiredAccount != id) { SelectAccount(fDesiredAccount,true); return; }
         if (!result.is_null() || fDeletingAccounts.count(id)) { LoadAccounts(); return; }
-        SaveDraft(); fAccount = id; fChat = 0; ++fGeneration; ++fChatRequest;
-        fRefreshing = fRefreshAgain = false;
-        fQuote = 0; fAttachment.clear(); fComposer->SetText(""); DraftLabel();
-        Clear(fChats); Clear(fMessages); ClearPreviews(); SetComposeEnabled(false);
-        fTitle->SetText("Select a conversation");
+        SaveDraft(); fAccount = id; ++fChatRequest;
+        ResetChat(); Clear(fChats); ClearPreviews();
         for (int32 i = 0; i < fAccounts->CountItems(); ++i) {
             auto* item = fAccounts->ItemAt(i);
             item->SetMarked(item->Message() && item->Message()->GetUInt32("account",0) == id);
@@ -394,6 +398,102 @@ void MainWindow::Relays(uint32 account) {
             new RelaysWindow(BMessenger(this),account,transports);
     });
 }
+void MainWindow::ChatInfo(uint32 account, uint32 chat) {
+    if (!account || !chat) return;
+    Call("get_full_chat_by_id",Json::array({account,chat}),[this,account](const Json& data) {
+        if (account != fAccount || !data.is_object() || data.contains("_rpcError")) return;
+        std::string name = String(data,"name","Chat");
+        std::string type = String(data,"chatType");
+        std::string details = "Conversation";
+        if (type == "Group") details = "Group conversation";
+        else if (type == "InBroadcast" || type == "OutBroadcast") details = "Broadcast channel";
+        else if (type == "Mailinglist") details = "Mailing list";
+        details += data.value("isEncrypted",false) ? "\nEnd-to-end encrypted" : "\nUnencrypted email";
+        if (data.value("isMuted",false)) details += "\nNotifications muted";
+        if (data.value("archived",false)) details += "\nArchived";
+        uint32 timer = data.value("ephemeralTimer",0u);
+        if (timer) details += "\nDisappearing messages after " + std::to_string(timer) + " seconds";
+        auto members = data.value("contactIds",Json::array());
+        if (members.empty()) { ShowTextWindow(name.c_str(),details); return; }
+        Call("get_contacts_by_ids",Json::array({account,members}),[this,account,name,details,members](const Json& contacts) mutable {
+            if (account != fAccount || !contacts.is_object() || contacts.contains("_rpcError")) return;
+            details += "\n\nMembers\n";
+            for (const auto& id : members) {
+                auto contact = contacts.value(id.dump(),Json::object());
+                auto address = String(contact,"address");
+                auto display = String(contact,"displayName",address);
+                details += display;
+                if (!address.empty() && address != display) details += " <" + address + ">";
+                details += "\n";
+            }
+            ShowTextWindow(name.c_str(),details);
+        });
+    });
+}
+
+void MainWindow::ChangeChat(uint32 account, uint32 chat, uint32 action) {
+    if (!account || !chat || fDeletingAccounts.count(account)) return;
+    auto refresh = [this,account](const Json& result) {
+        if (result.is_null() && account == fAccount) RefreshChats();
+    };
+    if (action == 'crea' || action == 'cunr') {
+        if (account == fAccount && chat == fChat) fKeepUnread = action == 'cunr' ? chat : 0;
+        Call(action == 'cunr' ? "markfresh_chat" : "marknoticed_chat",Json::array({account,chat}),
+            [this,refresh,account,chat,action](const Json& result) {
+                if (!result.is_null() && action == 'cunr' && account == fAccount && chat == fKeepUnread)
+                    fKeepUnread = 0;
+                refresh(result);
+            });
+        return;
+    }
+    if (action == 'cmon' || action == 'cmof') {
+        Call("set_chat_mute_duration",Json::array({account,chat,{{"kind",action == 'cmon' ? "Forever" : "NotMuted"}}}),refresh);
+        return;
+    }
+    if (action == 'cpin' || action == 'cunp' || action == 'cark' || action == 'unac') {
+        const char* visibility = action == 'cpin' ? "Pinned" : (action == 'cark' ? "Archived" : "Normal");
+        Call("set_chat_visibility",Json::array({account,chat,visibility}),refresh);
+        return;
+    }
+    Call("get_full_chat_by_id",Json::array({account,chat}),[this,account,chat,action](const Json& data) {
+        if (account != fAccount || !data.is_object() || data.contains("_rpcError")) return;
+        if (action == 'arch') ChangeChat(account,chat,data.value("archived",false) ? 'unac' : 'cark');
+        else if (action == 'cmtg') ChangeChat(account,chat,data.value("isMuted",false) ? 'cmof' : 'cmon');
+        else if (action == 'cptg' && !data.value("archived",false))
+            ChangeChat(account,chat,data.value("pinned",false) ? 'cunp' : 'cpin');
+        else if (action == 'dcht') {
+            std::string question = "Delete “" + String(data,"name","this chat") + "” and its message history?";
+            auto* alert = new BAlert("Delete chat",question.c_str(),"Cancel","Delete",nullptr,
+                B_WIDTH_AS_USUAL,B_WARNING_ALERT);
+            alert->SetShortcut(0,B_ESCAPE);
+            auto* result = new BMessage('dkok');
+            result->AddUInt32("account",account); result->AddUInt32("chat",chat);
+            alert->Go(new BInvoker(result,BMessenger(this)));
+        }
+    });
+}
+
+void MainWindow::Notify(uint32 account, uint32 chat) {
+    if (!account || !chat || (IsActive() && !IsMinimized() && account == fAccount && chat == fChat)) return;
+    Call("is_chat_muted",Json::array({account,chat}),[this,account,chat](const Json& muted) {
+        if (muted != false || (IsActive() && !IsMinimized() && account == fAccount && chat == fChat)) return;
+        BNotification notification(B_INFORMATION_NOTIFICATION);
+        notification.SetGroup(kAppName);
+        notification.SetTitle("New message");
+        notification.SetContent("Open Parla to read your messages.");
+        notification.SetOnClickApp(kAppSignature); notification.Send();
+    });
+}
+
+void MainWindow::ResetChat() {
+    fChat = fQuote = fKeepUnread = 0; ++fGeneration;
+    fRefreshing = fRefreshAgain = false;
+    fAttachment.clear(); fAttachmentType.clear(); fComposer->SetText("");
+    DraftLabel(); Clear(fMessages); SetComposeEnabled(false);
+    if (!fAccept->IsHidden()) fAccept->Hide();
+    if (!fOlder->IsHidden()) fOlder->Hide();
+    fTitle->SetText("Select a conversation");
+}
 void MainWindow::RefreshChats() {
     if (!fReady || !fAccount) return;
     uint32 account = fAccount; uint64_t request = ++fChatRequest;
@@ -424,8 +524,8 @@ void MainWindow::SetComposeEnabled(bool enabled) {
 }
 void MainWindow::SelectChat(uint32 id) {
     if (!id || id == fChat) return;
-    SaveDraft(); fChat = id; ++fGeneration; fLimit = 100; fRefreshing = false; fRefreshAgain = false;
-    fAttachment.clear(); fAttachmentType.clear(); fQuoteText.clear(); fQuote = 0; fComposer->SetText(""); Clear(fMessages);
+    SaveDraft(); ResetChat(); fChat = id; fLimit = 100;
+    fTitle->SetText("Loading conversation…");
     auto draft = fDrafts.find({fAccount,fChat});
     if (draft != fDrafts.end()) {
         fComposer->SetText(String(draft->second,"text").c_str());
@@ -492,7 +592,7 @@ void MainWindow::RefreshMessages(bool older) {
     });
 }
 void MainWindow::MarkVisible() {
-    if (!fReady || !IsActive() || IsMinimized() || !fAccount || !fChat) return;
+    if (!fReady || !IsActive() || IsMinimized() || !fAccount || !fChat || fKeepUnread == fChat) return;
     Json ids = Json::array(); BRect bounds = fMessages->Bounds();
     for (int32 i = 0; i < fMessages->CountItems(); ++i) {
         auto* item = static_cast<MessageItem*>(fMessages->ItemAt(i));
@@ -516,15 +616,11 @@ void MainWindow::Events() {
         fEventsPending = false;
         if (!events.is_array()) { fEventRetryTicks = 10; return; }
         bool chats = false, messages = false;
+        std::set<std::pair<uint32,uint32>> incoming;
         for (const auto& event : events) {
             auto data = event.value("event",Json::object());
             std::string kind = String(data,"kind"); uint32 account = event.value("contextId",0u);
-            if (kind == "IncomingMsg" && (!IsActive() || account != fAccount || data.value("chatId",0u) != fChat)) {
-                // Do not put message bodies on the desktop by default.
-                BNotification notification(B_INFORMATION_NOTIFICATION); notification.SetGroup(kAppName);
-                notification.SetTitle("New message"); notification.SetContent("Open Parla to read your messages.");
-                notification.SetOnClickApp(kAppSignature); notification.Send();
-            }
+            if (kind == "IncomingMsg") incoming.emplace(account,data.value("chatId",0u));
             std::string detail = String(data,"msg",String(data,"comment"));
             if (!detail.empty() || kind == "MsgFailed" || kind == "MsgDelivered" || kind == "ConfigureProgress")
                 Log("Core profile=" + std::to_string(account) + " " + kind + " " + detail
@@ -555,6 +651,7 @@ void MainWindow::Events() {
             if (kind == "ConnectivityChanged") Connection(account);
             if (kind == "MsgDelivered") fStatus->SetText("Message sent to server");
         }
+        for (const auto& item : incoming) Notify(item.first,item.second);
         if (chats) RefreshChats();
         if (messages) RefreshMessages();
         Events();
@@ -691,9 +788,8 @@ void MainWindow::DeleteProfile(uint32 account) {
         ++fAccountListRequest;
         if (fDesiredAccount == account) fDesiredAccount = 0;
         if (fAccount == account) {
-            fAccount = fChat = fQuote = 0; ++fGeneration; ++fChatRequest;
-            fRefreshing = fRefreshAgain = false; fAttachment.clear(); fComposer->SetText("");
-            DraftLabel(); Clear(fChats); Clear(fMessages); ClearPreviews(); SetComposeEnabled(false);
+            fAccount = 0; ++fChatRequest;
+            ResetChat(); Clear(fChats); ClearPreviews();
         }
         for (auto i = fDrafts.begin(); i != fDrafts.end();) {
             if (i->first.first == account) i = fDrafts.erase(i); else ++i;
@@ -919,9 +1015,24 @@ void MainWindow::MessageReceived(BMessage* message) try {
             Call("add_contact_to_chat",Json::array({account,chat,contact}),[this](const Json&){ RefreshMessages(); });
         }); break;
     }
-    case 'sarc': fArchived = !fArchived; RefreshChats(); break;
-    case 'arch':
-        if (fChat) Call("set_chat_visibility",Json::array({fAccount,fChat,fArchived ? "Normal" : "Archived"}),[this](const Json&){ RefreshChats(); });
+    case 'sarc':
+        fArchived = !fArchived;
+        fArchivedMenu->SetMarked(fArchived);
+        fArchiveButton->SetLabel(fArchived ? "Back to chats" : "Archived chats");
+        RefreshChats(); break;
+    case 'cinf': ChatInfo(account,chat); break;
+    case 'arch': case 'cark': case 'unac': case 'cpin': case 'cunp': case 'cptg':
+    case 'cmon': case 'cmof': case 'cmtg': case 'crea': case 'cunr': case 'dcht':
+        ChangeChat(account,chat,message->what); break;
+    case 'dkok':
+        if (account && chat && message->GetInt32("which",0) == 1)
+            Call("delete_chat",Json::array({account,chat}),[this,account,chat](const Json& result) {
+                if (!result.is_null()) return;
+                fDrafts.erase({account,chat}); fSeen.erase({account,chat}); WriteDrafts();
+                if (account != fAccount) return;
+                if (chat == fChat) ResetChat();
+                RefreshChats();
+            });
         break;
     case 'acpt':
         if (fChat) Call("accept_chat",Json::array({fAccount,fChat}),[this](const Json&){ RefreshChats(); RefreshMessages(); });

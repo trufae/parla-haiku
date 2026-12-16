@@ -50,6 +50,7 @@ private:
     std::vector<BTextControl*> fFields;
 };
 std::string String(const Json& value, const char* key, const std::string& fallback = "");
+void ShowTextWindow(const char* title, const std::string& text);
 
 class ChatItem : public BListItem {
 public:
@@ -57,12 +58,24 @@ public:
     void Update(BView* owner, const BFont* font) override;
     void DrawItem(BView* owner, BRect rect, bool complete = false) override;
     uint32 id;
+    bool Archived() const { return fArchived; }
+    bool Pinned() const { return fPinned; }
+    bool Muted() const { return fMuted; }
+    uint32 Unread() const { return fUnread; }
 private:
-    std::string fName, fPreview, fInitial;
+    std::string fName, fPreview, fInitial, fTime;
     std::unique_ptr<BBitmap> fAvatar;
     rgb_color fColor;
     uint32 fUnread;
+    bool fArchived, fPinned, fMuted;
 };
+
+class ChatList : public BListView {
+public:
+    ChatList();
+    void MouseDown(BPoint point) override;
+};
+
 class DiagnosticsWindow : public BWindow {
 public:
     DiagnosticsWindow(const std::string& summary, const std::string& text);
