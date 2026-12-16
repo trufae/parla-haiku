@@ -63,6 +63,7 @@ private:
     void Form(const char* title, const char* help, std::vector<FormField> fields, uint32 what, const char* action = "OK", uint32 retryAccount = 0);
     void CreateProfile(const BMessage& message);
     void OpenAttachment(const Json& message);
+    void ViewAttachment(uint32 account, const Json& message);
     void MarkVisible();
     Json SelectedMessage() const;
     void SetComposeEnabled(bool enabled);
@@ -109,7 +110,7 @@ private:
     std::string fAttachment, fSettings;
     std::string fLastError, fLog, fAccountsPath, fStartup;
     std::set<uint32> fSetupAccounts, fRelayPending;
-    BMessenger fDiagnosticsWindow;
+    BMessenger fDiagnosticsWindow, fImageWindow;
     bool fLogChanged = false;
     std::vector<std::string> fSecrets;
     BMessenger fErrorAlert;

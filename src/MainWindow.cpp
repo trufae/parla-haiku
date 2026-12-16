@@ -158,7 +158,7 @@ MainWindow::MainWindow(bool smokeTest)
         .Add(fSearch,0).Add(chatScroll,1).Add(fArchiveButton,0)
         .Add(new BButton("new","New chat…",new BMessage('newc')),0);
     fTitle = new BStringView("title","Welcome to Parla");
-    fMessages = new MessageList(); fMessages->SetInvocationMessage(new BMessage('open'));
+    fMessages = new MessageList(); fMessages->SetInvocationMessage(new BMessage('view'));
     auto* scroll = new BScrollView("messageScroll",fMessages,0,false,true);
     scroll->SetExplicitMinSize(BSize(380,300));
     fComposer = new Composer();
@@ -392,6 +392,7 @@ void MainWindow::SelectAccount(uint32 id, bool force) {
         if (fDesiredAccount != id) { SelectAccount(fDesiredAccount,true); return; }
         if (!result.is_null() || fDeletingAccounts.count(id)) { LoadAccounts(); return; }
         SaveDraft(); fAccount = id; ++fChatRequest;
+        if (fImageWindow.IsValid()) fImageWindow.SendMessage(B_QUIT_REQUESTED);
         ResetChat(); Clear(fChats); ClearPreviews();
         for (int32 i = 0; i < fAccounts->CountItems(); ++i) {
             auto* item = fAccounts->ItemAt(i);
@@ -1138,6 +1139,23 @@ void MainWindow::OpenAttachment(const Json& message) {
     auto* alert = new BAlert("Open attachment",("Open “" + String(message,"fileName","attachment") + "” with its associated application?").c_str(),"Cancel","Open");
     if (alert->Go() == 1 && be_roster->Launch(&ref) != B_OK) ShowError("No application could open this attachment");
 }
+void MainWindow::ViewAttachment(uint32 account, const Json& message) {
+    uint32 id = message.value("id",0u);
+    if (!account || !id) return;
+    MessageItem item(message);
+    if (!item.HasPreview()) {
+        if (!String(message,"file").empty()) OpenAttachment(message);
+        else if (String(message,"downloadState") == "Available" || String(message,"downloadState") == "Failure")
+            Call("download_full_message",Json::array({account,id}),[this](const Json& result) {
+                if (result.is_null()) fStatus->SetText("Attachment download queued");
+            });
+        return;
+    }
+    if (fImageWindow.IsValid()) fImageWindow.SendMessage(B_QUIT_REQUESTED);
+    BMessage open('ixfl');
+    open.AddUInt32("account",account); open.AddUInt32("message",id);
+    fImageWindow = BMessenger(new ImageWindow(String(message,"file"),String(message,"fileName","Image"),BMessenger(this),open));
+}
 void MainWindow::SaveSettings() {
     BMessage settings;
     settings.AddRect("frame",Frame());
@@ -1267,13 +1285,7 @@ void MainWindow::MessageReceived(BMessage* message) try {
         if (!id || account != fAccount) break;
         Call("get_message",Json::array({account,id}),[this,account,id](const Json& value) {
             if (account != fAccount || !value.is_object() || value.contains("_rpcError")) return;
-            std::string download = String(value,"downloadState","Done");
-            if (download == "Available" || download == "Failure")
-                Call("download_full_message",Json::array({account,id}),[this](const Json& result) {
-                    if (result.is_null()) fStatus->SetText("Attachment download queued");
-                });
-            else if (download == "InProgress") fStatus->SetText("Attachment download in progress");
-            else OpenAttachment(value);
+            ViewAttachment(account,value);
         }); break;
     }
     case 'rsgo': {
@@ -1529,6 +1541,13 @@ void MainWindow::MessageReceived(BMessage* message) try {
         });
         break;
     case 'open': OpenAttachment(selected); break;
+    case 'view': ViewAttachment(account,selected); break;
+    case 'ixfl':
+        if (account && account == fAccount && msgid)
+            Call("get_message",Json::array({account,msgid}),[this,account](const Json& value) {
+                if (account == fAccount && value.is_object() && !value.contains("_rpcError")) OpenAttachment(value);
+            });
+        break;
     case 'info':
         if (selectedId) Form("Message details","Message and encryption metadata",{{"Sender:",String(selected.value("sender",Json::object()),"displayName")},
             {"Contact ID:",std::to_string(selected.value("fromId",0))},

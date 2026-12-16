@@ -206,7 +206,9 @@ void MessageList::MouseDown(BPoint point) {
                 {"Download attachment", 'down'}, {"Open attachment", 'open'}, {"Message details…", 'info'}, {"Retry sending", 'retr'},
                 {"Delete…", 'dele'}})
             menu.AddItem(new BMenuItem(item.first, new BMessage(item.second)));
-        const auto& data = static_cast<MessageItem*>(ItemAt(index))->data;
+        const auto& row = *static_cast<MessageItem*>(ItemAt(index));
+        const auto& data = row.data;
+        if (row.HasPreview()) menu.AddItem(new BMenuItem("Preview image…",new BMessage('view')));
         if (!data.value("isInfo",false)) {
             menu.AddItem(new BMenuItem("Forward…",new BMessage('fwrd')),1);
             menu.AddItem(new BMenuItem("Keep in Saved Messages",new BMessage('keep')),2);
