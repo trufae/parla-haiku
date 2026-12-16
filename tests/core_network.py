@@ -136,13 +136,25 @@ def main():
             call('forward_messages',account,[message],notes)
             forwarded = call('get_message_ids',account,notes,False,False)[-1]
             assert call('get_message',account,forwarded)['isForwarded']
+            assert any(person['id'] == contact for person in call('get_contacts',account,0,None))
+            group = call('create_group_chat',account,'Native group',False)
+            call('add_contact_to_chat',account,group,contact)
+            assert contact in call('get_chat_contacts',account,group)
+            call('set_chat_name',account,group,'Renamed group')
+            assert call('get_full_chat_by_id',account,group)['name'] == 'Renamed group'
+            call('set_chat_ephemeral_timer',account,group,3600)
+            assert call('get_chat_ephemeral_timer',account,group) == 3600
+            call('remove_contact_from_chat',account,group,contact)
+            assert contact not in call('get_chat_contacts',account,group)
+            call('leave_group',account,group)
+            assert not call('get_full_chat_by_id',account,group)['selfInGroup']
             # Deleting an active scheduler must release it and leave other profiles usable.
             call('remove_account',account)
             call('select_account',other)
             assert [a['id'] for a in call('get_all_accounts')] == [other]
             call('set_config',other,'displayname','Still responsive')
             assert call('get_config',other,'displayname') == 'Still responsive'
-            print('core network: SMTP delivery/retry, IMAP, restart, pins, forwarding and profile deletion OK')
+            print('core network: SMTP/IMAP, retry, pins, forwarding, groups, timers and profile deletion OK')
         except BaseException:
             stderr.flush(); stderr.seek(0); print(stderr.read()[-12000:],file=sys.stderr); raise
         finally:

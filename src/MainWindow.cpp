@@ -107,14 +107,21 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(editMenu,"Paste",B_PASTE,'V'); MenuItem(editMenu,"Select all",B_SELECT_ALL,'A');
     auto* chat = new BMenu("Chat"); menu->AddItem(chat);
     MenuItem(chat,"New chat…",'newc','N'); MenuItem(chat,"New group…",'newg','G');
-    MenuItem(chat,"Join invitation…",'join'); MenuItem(chat,"Copy group invitation",'ginv');
-    MenuItem(chat,"Add group member…",'memb');
+    MenuItem(chat,"New channel…",'newb','G',B_SHIFT_KEY);
+    MenuItem(chat,"Switch chat…",'qcht','K');
+    MenuItem(chat,"Join invitation…",'join'); MenuItem(chat,"Copy conversation invitation",'ginv');
+    auto* group = new BMenu("Group or channel"); chat->AddItem(group);
+    MenuItem(group,"Add member…",'memb');
+    MenuItem(group,"Remove member…",'remm');
+    MenuItem(group,"Rename…",'rnch');
+    MenuItem(group,"Leave group…",'lvgr');
     chat->AddSeparatorItem();
     MenuItem(chat,"Chat information…",'cinf','I');
     MenuItem(chat,"Find in conversation…",'find','F');
     MenuItem(chat,"Find messages in all chats…",'fnda','F',B_SHIFT_KEY);
     MenuItem(chat,"Shared media…",'medi','M');
     MenuItem(chat,"Pinned messages…",'pins');
+    MenuItem(chat,"Disappearing messages…",'ephr');
     MenuItem(chat,"Jump to latest message",'latr');
     MenuItem(chat,"Pin / unpin chat",'cptg');
     MenuItem(chat,"Mute / unmute chat",'cmtg');
@@ -525,7 +532,8 @@ void MainWindow::RefreshChats() {
     if (!fReady || !fAccount) return;
     uint32 account = fAccount; uint64_t request = ++fChatRequest;
     std::string query = fSearch->Text();
-    Call("get_chatlist_entries",Json::array({account,fArchived ? 1 : 0,query.empty() ? Json() : Json(query),nullptr}),
+    if (query.find_first_not_of(" \t\r\n") == std::string::npos) query.clear();
+    Call("get_chatlist_entries",Json::array({account,fArchived && query.empty() ? 1 : 0,query.empty() ? Json() : Json(query),nullptr}),
         [this,account,request](const Json& ids) {
         if (!ids.is_array() || account != fAccount || request != fChatRequest) return;
         Call("get_chatlist_items_by_entries",Json::array({account,ids}),[this,ids,account,request](const Json& items) {
@@ -536,6 +544,7 @@ void MainWindow::RefreshChats() {
                 if (!items.contains(key)) continue;
                 const auto& item = items[key];
                 if (String(item,"kind") != "ChatListItem") continue;
+                if (fArchived && !item.value("isArchived",false)) continue;
                 if (id.get<uint32>() == fChat) selected = fChats->CountItems();
                 fChats->AddItem(new ChatItem(item));
             }
@@ -658,25 +667,131 @@ void MainWindow::UpdatePins() {
     });
 }
 
-void MainWindow::ForwardMessage(uint32 account, uint32 id) {
+void MainWindow::ChooseChat(uint32 account, uint32 id) {
+    if (!account || account != fAccount) return;
     constexpr int kForwardTargets = 0x08 | 0x02;  // FOR_FORWARDING | NO_SPECIALS
-    Call("get_chatlist_entries",Json::array({account,kForwardTargets,nullptr,nullptr}),
-        [this,account,id](const Json& ids) {
+    auto show = [this,account,id](const Json& ids) {
+        Call("get_chatlist_items_by_entries",Json::array({account,ids}),[this,account,id,ids](const Json& items) {
+            if (account != fAccount || !items.is_object() || items.contains("_rpcError")) return;
+            std::vector<Choice> choices;
+            for (const auto& chat : ids) {
+                auto row = items.find(chat.dump());
+                if (row == items.end() || String(*row,"kind") != "ChatListItem") continue;
+                bool archived = row->value("isArchived",false);
+                choices.push_back({String(*row,"name","Chat") + (archived ? " · archived" : ""),
+                    chat.get<uint32>(),0,archived,row->value("freshMessageCounter",0u) != 0});
+            }
+            if (choices.empty()) { fStatus->SetText("No chats available"); return; }
+            BMessage result(id ? 'fwok' : 'qcok');
+            result.AddUInt32("account",account); result.AddUInt32("message",id);
+            new ChoiceWindow(id ? "Forward message" : "Switch chat",std::move(choices),BMessenger(this),result,
+                id ? "Forward" : "Open chat");
+        });
+    };
+    Call("get_chatlist_entries",Json::array({account,id ? kForwardTargets : 2,nullptr,nullptr}),
+        [this,account,id,show](const Json& ids) {
             if (account != fAccount || !ids.is_array()) return;
-            Call("get_chatlist_items_by_entries",Json::array({account,ids}),[this,account,id,ids](const Json& items) {
-                if (account != fAccount || !items.is_object() || items.contains("_rpcError")) return;
-                std::vector<Choice> choices;
-                for (const auto& chat : ids) {
-                    auto row = items.find(chat.dump());
-                    if (row != items.end() && String(*row,"kind") == "ChatListItem")
-                        choices.push_back({String(*row,"name","Chat"),chat.get<uint32>()});
-                }
-                if (choices.empty()) { fStatus->SetText("No chats available for forwarding"); return; }
-                BMessage result('fwok');
-                result.AddUInt32("account",account); result.AddUInt32("message",id);
-                new ChoiceWindow("Forward message",std::move(choices),BMessenger(this),result,"Forward");
+            if (id) show(ids);
+            else Call("get_chatlist_entries",Json::array({account,1,nullptr,nullptr}),
+                [this,account,ids,show](const Json& archived) {
+                    if (account != fAccount || !archived.is_array()) return;
+                    Json all = ids;
+                    for (const auto& item : archived) all.push_back(item);
+                    show(all);
+                });
+        });
+}
+
+void MainWindow::OpenContact(uint32 account, uint32 contact) {
+    if (!contact || account != fAccount) return;
+    Call("create_chat_by_contact_id",Json::array({account,contact}),[this,account](const Json& chat) {
+        if (account != fAccount || !chat.is_number_unsigned()) return;
+        Call("get_full_chat_by_id",Json::array({account,chat}),[this,account,id = chat.get<uint32>()](const Json& info) {
+            if (account != fAccount || !info.is_object() || info.contains("_rpcError")) return;
+            fSearch->SetText(""); ShowArchived(info.value("archived",false));
+            SelectChat(id,0,info.value("freshMessageCounter",0u) != 0);
+        });
+    });
+}
+
+void MainWindow::ChooseContact(uint32 account, uint32 chat, bool remove) {
+    if (!account || account != fAccount) return;
+    auto show = [this,account,chat,remove](const Json& contacts, const Json& members) {
+        if (account != fAccount) return;
+        std::vector<Choice> choices;
+        auto add = [&](const Json& contact) {
+            uint32 id = contact.value("id",0u);
+            if (!id || (chat && id == 1) || (!remove && std::find(members.begin(),members.end(),Json(id)) != members.end())) return;
+            auto address = String(contact,"address"), label = String(contact,"displayName",address);
+            if (!address.empty() && address != label) label += " <" + address + ">";
+            if (!chat) label += contact.value("isKeyContact",false) ? " · encrypted" : " · email";
+            choices.push_back({std::move(label),id});
+        };
+        for (const auto& contact : contacts) add(contact);
+        BMessage result(remove ? 'rmmb' : (chat ? 'pkmb' : 'pkct')), address('nwad');
+        result.AddUInt32("account",account); result.AddUInt32("chat",chat);
+        address.AddUInt32("account",account);
+        ChoicePage page;
+        if (!chat) { page.alternative = &address; page.alternativeLabel = "New email contact…"; }
+        if (choices.empty()) page.status = chat ? "No contacts to choose from" : "No known contacts";
+        new ChoiceWindow(remove ? "Remove group member" : (chat ? "Add member" : "New chat"),
+            std::move(choices),BMessenger(this),result,remove ? "Remove…" : (chat ? "Add" : "Open chat"),page);
+    };
+    if (!chat) {
+        Call("get_contacts",Json::array({account,0,nullptr}),[this,account,show](const Json& keys) {
+            if (account != fAccount || !keys.is_array()) return;
+            Call("get_contacts",Json::array({account,4,nullptr}),[show,keys](const Json& addresses) {
+                if (!addresses.is_array()) return;
+                Json contacts = keys;
+                for (const auto& contact : addresses) contacts.push_back(contact);
+                show(contacts,Json::array());
             });
         });
+    } else Call("get_chat_contacts",Json::array({account,chat}),[this,account,remove,show](const Json& members) {
+        if (account != fAccount || !members.is_array()) return;
+        const char* method = remove ? "get_contacts_by_ids" : "get_contacts";
+        Json params = remove ? Json::array({account,members}) : Json::array({account,0,nullptr});
+        Call(method,std::move(params),[show,members,remove](const Json& data) {
+            if (data.contains("_rpcError") || (!data.is_object() && !data.is_array())) return;
+            show(data,remove ? Json::array() : members);
+        });
+    });
+}
+
+void MainWindow::GroupAction(uint32 account, uint32 chat, uint32 action) {
+    if (!account || !chat || account != fAccount) return;
+    Call("get_full_chat_by_id",Json::array({account,chat}),[this,account,chat,action](const Json& info) {
+        if (account != fAccount || !info.is_object() || info.contains("_rpcError")) return;
+        auto type = String(info,"chatType"), name = String(info,"name","Conversation");
+        bool group = type == "Group" && info.value("selfInGroup",false);
+        bool editable = (group || type == "OutBroadcast") && info.value("isEncrypted",false);
+        if (action == 'ephr') {
+            if (!info.value("canSend",false) || type == "OutBroadcast" || type == "InBroadcast") {
+                fStatus->SetText("Disappearing messages are unavailable in this conversation"); return;
+            }
+            std::vector<Choice> choices{{"Off",0},{"30 seconds",30},{"5 minutes",300},{"1 hour",3600},
+                {"1 day",86400},{"1 week",604800},{"4 weeks",2419200}};
+            uint32 timer = info.value("ephemeralTimer",0u);
+            std::string status = timer ? "Current timer: " + std::to_string(timer) + " seconds" : "Current timer: Off";
+            BMessage result('epok');
+            result.AddUInt32("account",account); result.AddUInt32("chat",chat);
+            ChoicePage page; page.status = status.c_str();
+            new ChoiceWindow("Disappearing messages",std::move(choices),BMessenger(this),result,"Set timer",page);
+        } else if (action == 'lvgr' && group) {
+            auto* alert = new BAlert("Leave group",("Leave “" + name + "”? You can still read its message history.").c_str(),
+                "Cancel","Leave",nullptr,B_WIDTH_AS_USUAL,B_WARNING_ALERT);
+            alert->SetShortcut(0,B_ESCAPE);
+            auto* result = new BMessage('lvok');
+            result->AddUInt32("account",account); result->AddUInt32("chat",chat);
+            alert->Go(new BInvoker(result,BMessenger(this)));
+        } else if (editable && (action == 'memb' || action == 'remm')) ChooseContact(account,chat,action == 'remm');
+        else if (editable && action == 'rnch') {
+            BMessage result('rnok');
+            result.AddUInt32("account",account); result.AddUInt32("chat",chat);
+            new FormWindow("Rename conversation","This name is visible to other members.",{{"Name:",name}},
+                BMessenger(this),result,"Rename");
+        } else fStatus->SetText("This action is unavailable in this conversation");
+    });
 }
 void MainWindow::SetComposeEnabled(bool enabled) {
     fEmoji->SetEnabled(enabled && !fSending);
@@ -727,11 +842,11 @@ void MainWindow::RefreshMessages(HistoryMove move, uint32 target, bool selectTar
         [this,generation,request,account,move,target,selectTarget](const Json& all) {
         if (generation != fGeneration || request != fMessageRequest) return;
         if (!all.is_array()) { fRefreshing = fRefreshAgain = false; return; }
-        auto history = all.get<std::vector<uint32>>();
+        auto history = all.get<std::vector<uint32_t>>();
         auto range = ConversationPage(history,fHistoryEnd,move,target);
         bool more = range.end < history.size();
         uint32 last = more ? history[range.end - 1] : 0;
-        Json ids(std::vector<uint32>(history.begin() + range.first,history.begin() + range.end));
+        Json ids(std::vector<uint32_t>(history.begin() + range.first,history.begin() + range.end));
         Call("get_messages",Json::array({account,ids}),
             [this,generation,request,ids,move,target,selectTarget,range,more,last](const Json& objects) {
             if (generation != fGeneration || request != fMessageRequest) return;
@@ -1081,6 +1196,15 @@ void MainWindow::MessageReceived(BMessage* message) try {
     case 'find':
         if (fChat) Form("Find in conversation","Search this conversation’s full history.",{{"Text:",""}},'fnok',"Find");
         break;
+    case 'qcht': ChooseChat(fAccount); break;
+    case 'qcok': {
+        uint32 id = message->GetUInt32("choice",0);
+        if (account == fAccount && id) {
+            fSearch->SetText(""); ShowArchived(message->GetBool("archived",false));
+            SelectChat(id,0,message->GetBool("unread",false));
+        }
+        break;
+    }
     case 'fnda':
         if (fAccount) Form("Find messages in all chats","Search messages in this profile, including archived chats.",{{"Text:",""}},'faok',"Find");
         break;
@@ -1213,18 +1337,18 @@ void MainWindow::MessageReceived(BMessage* message) try {
             {{"Display name:",name},{"Setup code:",""}},'crlk',"Link",account);
         break;
     }
-    case 'newc':
-        if (fAccount) Form("New chat","Enter an email address; use Join invitation for an encrypted contact invite.",
+    case 'newc': ChooseContact(fAccount); break;
+    case 'nwad':
+        if (account && account == fAccount) Form("New email contact","Use Join invitation to add an encrypted contact.",
             {{"Name:",""},{"Email address:",""}},'mkch',"Create chat");
         break;
+    case 'pkct': OpenContact(account,message->GetUInt32("choice",0)); break;
     case 'mkch': {
+        if (!account || account != fAccount) break;
         std::string name = Field(*message,"field0"), addr = Field(*message,"field1");
         if (addr.empty()) { ShowError("Enter an email address"); break; }
         auto openChat = [this,account](const Json& id) {
-            if (!id.is_number()) return;
-            Call("create_chat_by_contact_id",Json::array({account,id}),[this,account](const Json& chat) {
-                if (account == fAccount && chat.is_number()) { SelectChat(chat.get<uint32>()); RefreshChats(); }
-            });
+            if (id.is_number_unsigned()) OpenContact(account,id.get<uint32>());
         };
         // create_contact always creates an unencrypted address-contact. Preserve
         // an existing key-contact when starting a chat from its email address.
@@ -1233,11 +1357,19 @@ void MainWindow::MessageReceived(BMessage* message) try {
             else if (id.is_null()) Call("create_contact",Json::array({account,addr,name}),openChat);
         }); break;
     }
-    case 'newg': if (fAccount) Form("New group","Create a group, then share its invitation or add members.",{{"Group name:",""}},'mkgr',"Create"); break;
-    case 'mkgr':
-        Call("create_group_chat",Json::array({account,Field(*message,"field0"),false}),[this,account](const Json& id) {
-            if (account == fAccount && id.is_number()) { SelectChat(id.get<uint32>()); RefreshChats(); }
-        }); break;
+    case 'newg': if (fAccount) Form("New group","Invite people or add known members after creating the group.",{{"Group name:",""}},'mkgr',"Create"); break;
+    case 'newb': if (fAccount) Form("New channel","Create a broadcast channel and share its invitation with readers.",{{"Channel name:",""}},'mkbc',"Create"); break;
+    case 'mkgr': case 'mkbc': {
+        std::string name = Field(*message,"field0");
+        if (!account || account != fAccount || name.find_first_not_of(" \t\r\n") == std::string::npos) break;
+        bool broadcast = message->what == 'mkbc';
+        Call(broadcast ? "create_broadcast" : "create_group_chat",
+            broadcast ? Json::array({account,name}) : Json::array({account,name,false}),[this,account](const Json& id) {
+                if (account == fAccount && id.is_number_unsigned()) {
+                    SelectChat(id.get<uint32>()); fSearch->SetText(""); ShowArchived(false);
+                }
+            }); break;
+    }
     case 'join': if (fAccount) Form("Join invitation","Paste a Delta Chat contact or group invitation.",{{"Invitation:",""}},'joqr',"Join"); break;
     case 'joqr':
         Call("secure_join",Json::array({account,Field(*message,"field0")}),[this,account](const Json& id) {
@@ -1247,12 +1379,41 @@ void MainWindow::MessageReceived(BMessage* message) try {
         if (fAccount) Call("get_chat_securejoin_qr_code",Json::array({fAccount,message->what == 'ginv' ? Json(fChat) : Json()}),
             [this](const Json& qr) { if (qr.is_string()) { Copy(qr.get<std::string>()); fStatus->SetText("Invitation copied to clipboard"); } });
         break;
-    case 'memb': if (fChat) Form("Add group member","Choose an existing contact by email address.",{{"Email address:",""}},'admb',"Add"); break;
-    case 'admb': {
-        std::string address = Field(*message,"field0");
-        Call("lookup_contact_id_by_addr",Json::array({account,address}),[this,account,chat](const Json& contact) {
-            if (!contact.is_number() || contact == 0) { ShowError("Contact not found. Exchange invitations first."); return; }
-            Call("add_contact_to_chat",Json::array({account,chat,contact}),[this](const Json&){ RefreshMessages(); });
+    case 'memb': case 'remm': case 'rnch': case 'lvgr': case 'ephr':
+        GroupAction(account,chat,message->what); break;
+    case 'rmmb': {
+        uint32 id = message->GetUInt32("choice",0);
+        if (account != fAccount || !id || !chat) break;
+        auto* alert = new BAlert("Remove member","Remove the selected member from this conversation?",
+            "Cancel","Remove",nullptr,B_WIDTH_AS_USUAL,B_WARNING_ALERT);
+        alert->SetShortcut(0,B_ESCAPE);
+        auto* result = new BMessage(*message);
+        result->what = 'mbok';
+        alert->Go(new BInvoker(result,BMessenger(this)));
+        break;
+    }
+    case 'pkmb': case 'mbok': case 'rnok': case 'lvok': case 'epok': {
+        if (!account || !chat || account != fAccount || fDeletingAccounts.count(account)) break;
+        if ((message->what == 'lvok' || message->what == 'mbok') && message->GetInt32("which",0) != 1) break;
+        const char* method = "leave_group";
+        Json params = Json::array({account,chat});
+        if (message->what == 'pkmb' || message->what == 'mbok') {
+            uint32 id = message->GetUInt32("choice",0);
+            if (!id || id == 1) break;
+            method = message->what == 'pkmb' ? "add_contact_to_chat" : "remove_contact_from_chat";
+            params.push_back(id);
+        } else if (message->what == 'rnok') {
+            std::string name = Field(*message,"field0");
+            if (name.find_first_not_of(" \t\r\n") == std::string::npos) break;
+            method = "set_chat_name"; params.push_back(name);
+        } else if (message->what == 'epok') {
+            uint32 timer;
+            if (message->FindUInt32("choice",&timer) != B_OK) break;
+            method = "set_chat_ephemeral_timer"; params.push_back(timer);
+        }
+        Call(method,std::move(params),[this,account,chat](const Json& result) {
+            if (!result.is_null() || account != fAccount) return;
+            RefreshChats(); if (chat == fChat) RefreshMessages();
         }); break;
     }
     case 'sarc': ShowArchived(!fArchived); break;
@@ -1343,7 +1504,7 @@ void MainWindow::MessageReceived(BMessage* message) try {
             Form("Edit message","Update your message for everyone.",{{"Text:",String(selected,"text")}},'edok',"Save");
         break;
     case 'fwrd':
-        if (account && selectedId && !selected.value("isInfo",false)) ForwardMessage(account,selectedId);
+        if (account && selectedId && !selected.value("isInfo",false)) ChooseChat(account,selectedId);
         break;
     case 'fwok': {
         uint32 destination = message->GetUInt32("choice",0);

@@ -82,6 +82,7 @@ struct Choice {
     uint32 id;
     uint32 chat = 0;
     bool archived = false;
+    bool unread = false;
 };
 struct ChoicePage {
     const char* status = nullptr;

@@ -44,7 +44,10 @@ with tempfile.TemporaryDirectory(prefix="parla-core-") as directory:
         call("set_config", account, "addr", "haiku@example.org")
         assert call("get_config", account, "displayname") == "Haiku 日本語"
         contact = call("create_contact", account, "recipient@example.org", "Recipient")
+        assert any(person["id"] == contact for person in call("get_contacts", account, 4, None))
         chat = call("create_chat_by_contact_id", account, contact)
+        channel = call("create_broadcast", account, "Announcements")
+        assert call("get_full_chat_by_id", account, channel)["chatType"] == "OutBroadcast"
         text = "Native Haiku → Delta Chat\nCatalà 日本語"
         message = send_offline(account, chat, dict(text=text))
         data = call("get_message", account, message)

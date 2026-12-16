@@ -404,6 +404,7 @@ void ChoiceWindow::MessageReceived(BMessage* message) {
         result.AddUInt32("choice",choice.id);
         result.AddUInt32("destination",choice.chat);
         result.AddBool("archived",choice.archived);
+        result.AddBool("unread",choice.unread);
         if (fTarget.SendMessage(&result) == B_OK && message->what == 'cact') Quit();
         break;
     }

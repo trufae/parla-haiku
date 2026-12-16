@@ -40,7 +40,10 @@ private:
     void MessageResultPage(uint64_t serial, size_t offset);
     void BrowseMessages(uint32 account, uint32 chat, uint32 category);
     void UpdatePins();
-    void ForwardMessage(uint32 account, uint32 id);
+    void ChooseChat(uint32 account, uint32 message = 0);
+    void ChooseContact(uint32 account, uint32 chat = 0, bool remove = false);
+    void OpenContact(uint32 account, uint32 contact);
+    void GroupAction(uint32 account, uint32 chat, uint32 action);
     void ShowArchived(bool archived);
     void Events();
     void Send();
