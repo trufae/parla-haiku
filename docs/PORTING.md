@@ -70,7 +70,7 @@ even where its service has different capabilities. [Powergram feature list](http
 | Chat navigation | Native split view, quick switcher, history search, quoted-message jumps, pinned messages, and earlier/newer pages. Adaptive single-pane navigation and chat folders are still open. |
 | Messages | Reply, edit, react, forward, save for later, and delete for everyone when eligible. Markdown display, inline text selection, drag-to-forward, multi-message actions, and scheduled sending are still open. |
 | Media | Inline still images, an image viewer, an audio player, and a shared media browser. Video opens externally. Recording, animated stickers, editable sticker packs, and voice transcription are still open. |
-| Contacts and groups | Contact selection, vCard review and import, profile card export, group management, channels, QR invitations, and disappearing-message timers. Location sharing and group mentions are still open. |
+| Contacts and groups | Contact selection, vCard review and import, profile card export, group management, channels, QR invitations, disappearing-message timers, and single locations. Live location sharing and group mentions are still open. |
 | Polls and apps | Native Digues polls and quizzes. General Webxdc execution needs a Haiku sandbox and runtime. |
 | Desktop integration | Native notifications, menus, theme colors and fonts, Tracker panels, and local draft saving. A Deskbar unread indicator, translated interface, and desktop Parla's encrypted ZIP vault remain open. |
 | Calls and service features | Calling is still open. Telegram phone login, usernames, forum topics, presence, and server-side scheduling would require service features outside this Chatmail client. |

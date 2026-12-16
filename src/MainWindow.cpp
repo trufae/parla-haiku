@@ -31,6 +31,8 @@
 #include <cmath>
 #include <algorithm>
 #include <iterator>
+#include <locale>
+#include <sstream>
 
 namespace {
 struct MediaCategory { const char* label; const char* primary; const char* second; const char* third; };
@@ -72,6 +74,13 @@ std::string AttachmentLabel(const Json& attachment) {
     BPath path(String(attachment,"file").c_str());
     return std::string(String(attachment,"type") == "Sticker" ? "Sticker: " : "")
         + (path.Leaf() ? path.Leaf() : "File");
+}
+bool Coordinate(const char* label, double limit, double& value) {
+    std::istringstream input(label);
+    input.imbue(std::locale::classic());
+    if (!(input >> value) || !std::isfinite(value) || std::abs(value) > limit) return false;
+    input >> std::ws;
+    return input.eof();
 }
 }
 MainWindow::MainWindow(bool smokeTest)
@@ -175,6 +184,8 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(message,"Insert emoji…",'emoj','E');
     MenuItem(message,"Attach sticker…",'astk'); MenuItem(message,"Copy text",'copy');
     MenuItem(message,"New poll…",'poll');
+    MenuItem(message,"Send location…",'loc?');
+    MenuItem(message,"View shared location…",'locv');
     MenuItem(message,"Read message text…",'txt!');
     MenuItem(message,"Edit…",'edit'); MenuItem(message,"React…",'reac');
     MenuItem(message,"Download attachment",'down');
@@ -1545,6 +1556,58 @@ void MainWindow::MessageReceived(BMessage* message) try {
         break;
     }
     case 'pols': SendPoll(account,chat,msgid,Field(*message,"update")); break;
+    case 'loc?':
+        if (fCanSend && !fSending)
+            Form("Send location","Enter coordinates in decimal degrees.",{{"Latitude:",""},{"Longitude:",""},{"Label (optional):",""}},
+                'locs',"Send");
+        break;
+    case 'locs': {
+        if (!account || !chat || account != fAccount || fSending) break;
+        double latitude, longitude;
+        if (!Coordinate(Field(*message,"field0"),90,latitude) || !Coordinate(Field(*message,"field1"),180,longitude)
+            || (latitude == 0 && longitude == 0)) {
+            ShowError("Enter decimal latitude and longitude. Chatmail cannot attach the point at 0°, 0°.");
+            break;
+        }
+        std::string caption = Field(*message,"field2");
+        Json data = {{"text",caption.empty() ? "Shared location" : caption},{"location",Json::array({latitude,longitude})}};
+        Call("send_msg",Json::array({account,chat,data}),[this,account,chat](const Json& result) {
+            if (!result.is_number_unsigned() || account != fAccount) return;
+            fStatus->SetText("Location queued"); RefreshChats();
+            if (chat == fChat) RefreshMessages(HistoryMove::Latest);
+        });
+        break;
+    }
+    case 'locv': {
+        if (!account || !chat || !selectedId || !selected.value("hasLocation",false)) break;
+        int64 timestamp = selected.value("timestamp",int64_t(0));
+        if (timestamp <= 0 || timestamp >= INT64_MAX - 300) break;
+        Call("get_locations",Json::array({account,chat,selected.value("fromId",0u),timestamp - 300,timestamp + 300}),
+            [this,account,selectedId](const Json& locations) {
+                if (account != fAccount || !locations.is_array()) return;
+                for (const auto& location : locations) {
+                    if (location.value("msgId",0u) != selectedId) continue;
+                    auto latitude = location.at("latitude").dump(), longitude = location.at("longitude").dump();
+                    std::string point = latitude + ", " + longitude;
+                    auto* result = new BMessage('loca');
+                    result->AddString("point",point.c_str());
+                    result->AddString("map",("https://www.openstreetmap.org/?mlat=" + latitude + "&mlon=" + longitude
+                        + "#map=15/" + latitude + "/" + longitude).c_str());
+                    auto* alert = new BAlert("Shared location",point.c_str(),"Close","Copy coordinates","Open map");
+                    alert->SetShortcut(0,B_ESCAPE);
+                    alert->Go(new BInvoker(result,BMessenger(this)));
+                    return;
+                }
+                fStatus->SetText("Coordinates unavailable for this message");
+            });
+        break;
+    }
+    case 'loca':
+        if (message->GetInt32("which",0) == 1) Copy(Field(*message,"point"));
+        else if (message->GetInt32("which",0) == 2) {
+            BMessage open('hurl'); open.AddString("url",Field(*message,"map")); PostMessage(&open);
+        }
+        break;
     case 'polv': if (account == fAccount && msgid) ShowPoll(account,msgid); break;
     case 'polb': case 'polr':
         ApplyPollAction(account,msgid,message->what,message->GetUInt32("choices",0)); break;
@@ -1941,7 +2004,10 @@ void MainWindow::MessageReceived(BMessage* message) try {
         });
         break;
     case 'open': OpenAttachment(selected); break;
-    case 'view': ViewAttachment(account,selected); break;
+    case 'view':
+        if (selected.value("hasLocation",false)) PostMessage('locv');
+        else ViewAttachment(account,selected);
+        break;
     case 'ixfl':
         if (account && account == fAccount && msgid)
             Call("get_message",Json::array({account,msgid}),[this,account](const Json& value) {

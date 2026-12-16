@@ -232,6 +232,7 @@ void MessageItem::Update(BView* owner, const BFont* font) {
         text += HasAudio() ? "\n[Play audio: " : "\n[Attachment: ";
         text += String(data,"fileName") + "]";
     }
+    if (data.value("hasLocation",false)) text += "\n[View shared location]";
     std::string download = String(data, "downloadState");
     if (download == "Available" || download == "Failure")
         text += "\n[Use Message → Download attachment]";
@@ -322,7 +323,8 @@ void MessageList::KeyDown(const char* bytes, int32 count) {
     }
     if (selected >= 0 && count == 1 && bytes[0] == B_ENTER) {
         const auto& data = static_cast<MessageItem*>(ItemAt(selected))->data;
-        if (!String(data,"file").empty() || String(data,"downloadState","Done") != "Done") Window()->PostMessage('view');
+        if (!String(data,"file").empty() || data.value("hasLocation",false) || String(data,"downloadState","Done") != "Done")
+            Window()->PostMessage('view');
         else Window()->PostMessage('repl');
         return;
     }
@@ -350,6 +352,7 @@ void MessageList::ShowActions(int32 index, BPoint point) {
     auto quote = data.find("quote");
     if (quote != data.end() && quote->is_object() && quote->contains("messageId"))
         add("Go to quoted message",'quot');
+    if (data.value("hasLocation",false)) add("View shared location…",'locv');
     std::string body = String(data,"text");
     if (!body.empty()) {
         add("Read message text…",'txt!');

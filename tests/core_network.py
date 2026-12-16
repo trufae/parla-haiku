@@ -159,6 +159,12 @@ def main():
                 anon=True,multi=False,quiz=False,creator=info['selfAddr'])
             call('send_webxdc_status_update',account,poll,json.dumps(dict(payload=payload,document='Lunch?',summary='0 votes')),'')
             assert json.loads(call('get_webxdc_status_updates',account,poll,0))[0]['payload'] == payload
+            point = call('send_msg',account,chat,dict(text='Point of interest',location=[40.4,-3.7]))
+            location = call('get_message',account,point)
+            assert location['hasLocation']
+            timestamp = location['timestamp']
+            pins = call('get_locations',account,chat,1,timestamp-300,timestamp+300)
+            assert any(row['msgId'] == point and row['latitude'] == 40.4 and row['longitude'] == -3.7 for row in pins)
             # Deleting an active scheduler must release it and leave other profiles usable.
             call('remove_account',account)
             call('select_account',other)
