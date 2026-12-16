@@ -2,6 +2,7 @@
 #include "RpcTransport.h"
 #include "Widgets.h"
 #include "MediaPreview.h"
+#include "ConversationHistory.h"
 #include <Button.h>
 #include <FilePanel.h>
 #include <MenuField.h>
@@ -33,8 +34,11 @@ private:
     void Notify(uint32 account, uint32 chat);
     void ResetChat();
     void RefreshChats();
-    void SelectChat(uint32 id);
-    void RefreshMessages(bool older = false);
+    void SelectChat(uint32 id, uint32 target = 0, bool unread = false);
+    void RefreshMessages(HistoryMove move = HistoryMove::Keep, uint32 target = 0, bool selectTarget = false);
+    void SearchMessages(uint32 account, uint32 chat, const std::string& query);
+    void MessageResultPage(uint64_t serial, size_t offset);
+    void ShowArchived(bool archived);
     void Events();
     void Send();
     void SaveDraft();
@@ -67,7 +71,7 @@ private:
     std::unique_ptr<MediaPreview> fPreviews;
     bool fShowPreviews = true;
     std::string fQuoteText, fAttachmentType;
-    BButton *fSend, *fAttach, *fAccept, *fOlder, *fArchiveButton;
+    BButton *fSend, *fAttach, *fAccept, *fOlder, *fNewer, *fLatest, *fArchiveButton;
     std::unique_ptr<BFilePanel> fPanel;
     std::unique_ptr<BMessageRunner> fPulse;
     uint32 fAccount = 0, fChat = 0, fQuote = 0, fKeepUnread = 0;
@@ -81,7 +85,11 @@ private:
     bigtime_t fLastReply = 0;
     std::map<uint32,std::string> fConnectionDetails;
     int fEventRetryTicks = 0;
-    size_t fLimit = 100;
+    uint32 fHistoryEnd = 0;
+    uint64_t fResultSerial = 0;
+    uint32 fResultAccount = 0;
+    std::string fResultTitle;
+    std::vector<uint32> fResultIDs;
     std::string fAttachment, fSettings;
     std::string fLastError, fLog, fAccountsPath, fStartup;
     std::set<uint32> fSetupAccounts, fRelayPending;

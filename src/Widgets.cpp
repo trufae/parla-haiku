@@ -185,6 +185,10 @@ void MessageList::MouseDown(BPoint point) {
                 {"Download attachment", 'down'}, {"Open attachment", 'open'}, {"Message details…", 'info'}, {"Retry sending", 'retr'},
                 {"Delete…", 'dele'}})
             menu.AddItem(new BMenuItem(item.first, new BMessage(item.second)));
+        const auto& data = static_cast<MessageItem*>(ItemAt(index))->data;
+        auto quote = data.find("quote");
+        if (quote != data.end() && quote->is_object() && quote->contains("messageId"))
+            menu.AddItem(new BMenuItem("Go to quoted message",new BMessage('quot')),1);
         BMenuItem* chosen = menu.Go(ConvertToScreen(point));
         if (chosen) Window()->PostMessage(chosen->Message());
     } else BListView::MouseDown(point);
@@ -312,6 +316,89 @@ void ChatList::MouseDown(BPoint point) {
     add("Delete chat…",'dcht');
     if (auto* chosen = menu.Go(ConvertToScreen(point))) Window()->PostMessage(chosen->Message());
 }
+ChoiceWindow::ChoiceWindow(const char* title, std::vector<Choice> choices, BMessenger target,
+    BMessage result, const char* action, const BMessage* previous, const BMessage* next,
+    const BMessage* alternative, const char* alternativeLabel, const char* status)
+    : BWindow(BRect(0,0,600,390),title,B_TITLED_WINDOW,B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE),
+      fTarget(target), fResult(result), fChoices(std::move(choices)) {
+    fList = new BListView("choices");
+    fList->SetSelectionMessage(new BMessage('csel'));
+    fList->SetInvocationMessage(new BMessage('cact'));
+    fAction = new BButton("choose",action,new BMessage('cact'));
+    auto* scroll = new BScrollView("choiceScroll",fList,0,false,true);
+    scroll->SetExplicitMinSize(BSize(340,160));
+    auto layout = BLayoutBuilder::Group<>(this,B_VERTICAL).SetInsets(B_USE_WINDOW_SPACING);
+    fFilter = status ? nullptr : new BTextControl("filter","Filter:","",nullptr);
+    if (fFilter) {
+        fFilter->SetModificationMessage(new BMessage('cftr'));
+        layout.Add(fFilter,0);
+    } else layout.Add(new BStringView("status",status));
+    layout.Add(scroll,1);
+    auto buttons = layout.AddGroup(B_HORIZONTAL);
+    if (previous || next) {
+        auto* back = new BButton("previous","Previous page",new BMessage('calt'));
+        auto* forward = new BButton("next","Next page",new BMessage('calt'));
+        for (auto item : {std::make_pair(back,previous),std::make_pair(forward,next)}) {
+            if (item.second) item.first->Message()->AddMessage("action",item.second);
+            else item.first->SetEnabled(false);
+            buttons.Add(item.first);
+        }
+    }
+    if (alternative && alternativeLabel) {
+        auto* other = new BButton("alternative",alternativeLabel,new BMessage('calt'));
+        other->Message()->AddMessage("action",alternative);
+        buttons.Add(other);
+    }
+    buttons.AddGlue().Add(new BButton("cancel","Close",new BMessage(B_QUIT_REQUESTED))).Add(fAction);
+    Filter();
+    SetDefaultButton(fAction); CenterOnScreen();
+    if (fFilter) fFilter->MakeFocus(); else fList->MakeFocus();
+    Show();
+}
+
+ChoiceWindow::~ChoiceWindow() {
+    while (auto* item = fList->RemoveItem(int32(0))) delete item;
+}
+
+void ChoiceWindow::Filter() {
+    BString query(fFilter ? fFilter->Text() : "");
+    while (auto* item = fList->RemoveItem(int32(0))) delete item;
+    fVisible.clear();
+    for (size_t i = 0; i < fChoices.size(); ++i) {
+        BString label(fChoices[i].label.c_str());
+        if (!query.IsEmpty() && label.IFindFirst(query.String()) < 0) continue;
+        label.ReplaceAll("\n"," "); label.ReplaceAll("\r"," ");
+        fList->AddItem(new BStringItem(label.String()));
+        fVisible.push_back(i);
+    }
+    if (!fVisible.empty()) fList->Select(0);
+    fAction->SetEnabled(!fVisible.empty());
+}
+
+void ChoiceWindow::MessageReceived(BMessage* message) {
+    switch (message->what) {
+    case 'cftr': Filter(); break;
+    case 'csel': fAction->SetEnabled(fList->CurrentSelection() >= 0); break;
+    case 'cact': {
+        int32 index = fList->CurrentSelection();
+        if (index < 0 || size_t(index) >= fVisible.size()) break;
+        const auto& choice = fChoices[fVisible[index]];
+        BMessage result(fResult);
+        result.AddUInt32("choice",choice.id);
+        result.AddUInt32("destination",choice.chat);
+        result.AddBool("archived",choice.archived);
+        if (fTarget.SendMessage(&result) == B_OK) Quit();
+        break;
+    }
+    case 'calt': {
+        BMessage result;
+        if (message->FindMessage("action",&result) == B_OK && fTarget.SendMessage(&result) == B_OK) Quit();
+        break;
+    }
+    default: BWindow::MessageReceived(message); break;
+    }
+}
+
 DiagnosticsWindow::DiagnosticsWindow(const std::string& summary, const std::string& text)
     : BWindow(BRect(30,40,820,580),"Parla diagnostics",B_TITLED_WINDOW,B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE) {
     fSummary = new BTextView("diagnosticSummary", B_WILL_DRAW | B_NAVIGABLE);

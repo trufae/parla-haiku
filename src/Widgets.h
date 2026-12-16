@@ -9,6 +9,7 @@
 #include <vector>
 #include <memory>
 #include <Bitmap.h>
+#include <Button.h>
 
 constexpr uint32 kSend = 'send', kFormOK = 'frok', kRPC = 'rpc!';
 class Composer : public BTextView {
@@ -74,6 +75,32 @@ class ChatList : public BListView {
 public:
     ChatList();
     void MouseDown(BPoint point) override;
+};
+
+struct Choice {
+    std::string label;
+    uint32 id;
+    uint32 chat = 0;
+    bool archived = false;
+};
+
+class ChoiceWindow : public BWindow {
+public:
+    ChoiceWindow(const char* title, std::vector<Choice> choices, BMessenger target,
+        BMessage result, const char* action, const BMessage* previous = nullptr,
+        const BMessage* next = nullptr, const BMessage* alternative = nullptr,
+        const char* alternativeLabel = nullptr, const char* status = nullptr);
+    ~ChoiceWindow() override;
+    void MessageReceived(BMessage* message) override;
+private:
+    void Filter();
+    BMessenger fTarget;
+    BMessage fResult;
+    std::vector<Choice> fChoices;
+    std::vector<size_t> fVisible;
+    BTextControl* fFilter;
+    BListView* fList;
+    BButton* fAction;
 };
 
 class DiagnosticsWindow : public BWindow {

@@ -34,8 +34,8 @@ const char* Field(const BMessage& message, const char* name) {
     const char* value = nullptr;
     return message.FindString(name, &value) == B_OK && value ? value : "";
 }
-BMenuItem* MenuItem(BMenu* menu, const char* label, uint32 what, char shortcut = 0) {
-    auto* item = new BMenuItem(label, new BMessage(what), shortcut);
+BMenuItem* MenuItem(BMenu* menu, const char* label, uint32 what, char shortcut = 0, uint32 modifiers = 0) {
+    auto* item = new BMenuItem(label, new BMessage(what), shortcut, modifiers);
     menu->AddItem(item); return item;
 }
 void Copy(const std::string& text) {
@@ -103,6 +103,9 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(chat,"Add group member…",'memb');
     chat->AddSeparatorItem();
     MenuItem(chat,"Chat information…",'cinf','I');
+    MenuItem(chat,"Find in conversation…",'find','F');
+    MenuItem(chat,"Find messages in all chats…",'fnda','F',B_SHIFT_KEY);
+    MenuItem(chat,"Jump to latest message",'latr');
     MenuItem(chat,"Pin / unpin chat",'cptg');
     MenuItem(chat,"Mute / unmute chat",'cmtg');
     MenuItem(chat,"Archive / unarchive chat",'arch');
@@ -113,6 +116,7 @@ MainWindow::MainWindow(bool smokeTest)
     MenuItem(chat,"Refresh",'rfrs','R');
     auto* message = new BMenu("Message"); menu->AddItem(message);
     MenuItem(message,"Reply",'repl');
+    MenuItem(message,"Go to quoted message",'quot');
     MenuItem(message,"Insert emoji…",'emoj','E');
     MenuItem(message,"Attach sticker…",'astk'); MenuItem(message,"Copy text",'copy');
     MenuItem(message,"Edit…",'edit'); MenuItem(message,"React…",'reac');
@@ -150,6 +154,8 @@ MainWindow::MainWindow(bool smokeTest)
     composeScroll->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED,buttonSize));
     fAccept = new BButton("accept","Accept contact request",new BMessage('acpt'));
     fOlder = new BButton("older","Load earlier messages",new BMessage('oldr'));
+    fNewer = new BButton("newer","Load newer messages",new BMessage('newr'));
+    fLatest = new BButton("latest","Jump to latest",new BMessage('latr'));
     fDraftLabel = new BStringView("draft","");
     fReplyLabel = new BStringView("reply",""); fReplyLabel->SetTruncation(B_TRUNCATE_END);
     fCancelReply = new BButton("cancelReply","×",new BMessage('crep'));
@@ -164,7 +170,8 @@ MainWindow::MainWindow(bool smokeTest)
     auto* conversation = new BGroupView(B_VERTICAL);
     BLayoutBuilder::Group<>(conversation,B_VERTICAL).SetInsets(B_USE_DEFAULT_SPACING)
         .AddGroup(B_HORIZONTAL,B_USE_DEFAULT_SPACING,0).Add(fTitle).AddGlue().Add(fAccept).End()
-        .Add(fOlder,0).Add(scroll,1).Add(fReplyBar,0).Add(fDraftBar,0)
+        .AddGroup(B_HORIZONTAL).Add(fOlder).AddGlue().Add(fNewer).Add(fLatest).End()
+        .Add(scroll,1).Add(fReplyBar,0).Add(fDraftBar,0)
         .AddGroup(B_HORIZONTAL,B_USE_DEFAULT_SPACING,0).Add(fAttach,0).Add(fEmoji,0).Add(composeScroll,1).Add(fSend,0).End();
     auto* clear = new BMenuItem("Clear attachment / reply", new BMessage('clra'));
     message->AddItem(clear);
@@ -176,7 +183,8 @@ MainWindow::MainWindow(bool smokeTest)
     fTitle->SetTruncation(B_TRUNCATE_END);
     fDraftLabel->SetTruncation(B_TRUNCATE_END);
     BLayoutBuilder::Group<>(this,B_VERTICAL,0).Add(menu,0).Add(split,1).Add(fStatus,0);
-    fDraftBar->Hide(); fReplyBar->Hide(); fAccept->Hide(); fOlder->Hide(); fOlder->SetEnabled(false); SetComposeEnabled(false);
+    fDraftBar->Hide(); fReplyBar->Hide(); fAccept->Hide();
+    fOlder->Hide(); fNewer->Hide(); fLatest->Hide(); SetComposeEnabled(false);
     BMessage pulse('tick'); fPulse = std::make_unique<BMessageRunner>(BMessenger(this), &pulse, 500000);
     fPreviews = std::make_unique<MediaPreview>(BMessenger(this));
     PostMessage('boot');
@@ -438,6 +446,7 @@ void MainWindow::ChangeChat(uint32 account, uint32 chat, uint32 action) {
     };
     if (action == 'crea' || action == 'cunr') {
         if (account == fAccount && chat == fChat) fKeepUnread = action == 'cunr' ? chat : 0;
+        if (action == 'cunr') fSeen.erase({account,chat});
         Call(action == 'cunr' ? "markfresh_chat" : "marknoticed_chat",Json::array({account,chat}),
             [this,refresh,account,chat,action](const Json& result) {
                 if (!result.is_null() && action == 'cunr' && account == fAccount && chat == fKeepUnread)
@@ -488,10 +497,13 @@ void MainWindow::Notify(uint32 account, uint32 chat) {
 void MainWindow::ResetChat() {
     fChat = fQuote = fKeepUnread = 0; ++fGeneration;
     fRefreshing = fRefreshAgain = false;
+    fHistoryEnd = 0;
     fAttachment.clear(); fAttachmentType.clear(); fComposer->SetText("");
     DraftLabel(); Clear(fMessages); SetComposeEnabled(false);
     if (!fAccept->IsHidden()) fAccept->Hide();
     if (!fOlder->IsHidden()) fOlder->Hide();
+    if (!fNewer->IsHidden()) fNewer->Hide();
+    if (!fLatest->IsHidden()) fLatest->Hide();
     fTitle->SetText("Select a conversation");
 }
 void MainWindow::RefreshChats() {
@@ -516,15 +528,71 @@ void MainWindow::RefreshChats() {
         });
     });
 }
+void MainWindow::ShowArchived(bool archived) {
+    fArchived = archived;
+    fArchivedMenu->SetMarked(archived);
+    fArchiveButton->SetLabel(archived ? "Back to chats" : "Archived chats");
+    RefreshChats();
+}
+
+void MainWindow::SearchMessages(uint32 account, uint32 chat, const std::string& query) {
+    if (!account || account != fAccount || query.find_first_not_of(" \t\r\n") == std::string::npos) return;
+    uint64_t serial = ++fResultSerial;
+    Call("search_messages",Json::array({account,query,chat ? Json(chat) : Json()}),
+        [this,account,chat,serial](const Json& results) {
+            if (account != fAccount || serial != fResultSerial || !results.is_array()) return;
+            fResultAccount = account;
+            fResultTitle = chat ? "Find in conversation" : "Find messages in all chats";
+            fResultIDs = results.get<std::vector<uint32>>();
+            // The core's in-chat search returns oldest first. Show newest matches first.
+            if (chat) std::reverse(fResultIDs.begin(),fResultIDs.end());
+            MessageResultPage(serial,0);
+        });
+}
+
+void MainWindow::MessageResultPage(uint64_t serial, size_t offset) {
+    constexpr size_t pageSize = 50;
+    if (serial != fResultSerial || fResultAccount != fAccount || offset > fResultIDs.size()) return;
+    const size_t total = fResultIDs.size(), end = std::min(total,offset + pageSize);
+    std::vector<uint32> ids(fResultIDs.begin() + offset,fResultIDs.begin() + end);
+    Call("message_ids_to_search_results",Json::array({fAccount,ids}),[this,serial,offset,end,total,ids](const Json& rows) {
+        if (serial != fResultSerial || fResultAccount != fAccount || !rows.is_object() || rows.contains("_rpcError")) return;
+        std::vector<Choice> choices;
+        for (auto id : ids) {
+            auto row = rows.find(std::to_string(id));
+            if (row == rows.end()) continue;
+            auto label = String(*row,"chatName") + " · " + String(*row,"authorName") + ": " + String(*row,"message","Message");
+            if (label.size() > 400) {
+                size_t limit = 400;
+                while ((static_cast<unsigned char>(label[limit]) & 0xc0) == 0x80) --limit;
+                label.resize(limit); label += "…";
+            }
+            choices.push_back({std::move(label),id,row->value("chatId",0u),row->value("isChatArchived",false)});
+        }
+        BMessage open('rsgo'), previous('rspg'), next('rspg');
+        open.AddUInt32("account",fAccount);
+        previous.AddUInt64("serial",serial); previous.AddUInt64("offset",offset > pageSize ? offset - pageSize : 0);
+        next.AddUInt64("serial",serial); next.AddUInt64("offset",end);
+        std::string status = total ? std::to_string(offset + 1) + "–" + std::to_string(end) + " of " + std::to_string(total)
+            : "No messages found";
+        if (total == 1000 && fResultTitle == "Find messages in all chats") status += "+";
+        new ChoiceWindow(fResultTitle.c_str(),std::move(choices),BMessenger(this),open,"Go to message",
+            offset ? &previous : nullptr,end < total ? &next : nullptr,nullptr,nullptr,status.c_str());
+    });
+}
 void MainWindow::SetComposeEnabled(bool enabled) {
     fEmoji->SetEnabled(enabled && !fSending);
     fCancelReply->SetEnabled(enabled && !fSending); fRemoveAttachment->SetEnabled(enabled && !fSending);
     fCanSend = enabled; fComposer->MakeEditable(enabled && !fSending);
     fSend->SetEnabled(enabled && !fSending); fAttach->SetEnabled(enabled && !fSending);
 }
-void MainWindow::SelectChat(uint32 id) {
-    if (!id || id == fChat) return;
-    SaveDraft(); ResetChat(); fChat = id; fLimit = 100;
+void MainWindow::SelectChat(uint32 id, uint32 target, bool unread) {
+    if (!id) return;
+    if (id == fChat) {
+        if (target) RefreshMessages(HistoryMove::Keep,target,true);
+        return;
+    }
+    SaveDraft(); ResetChat(); fChat = id;
     fTitle->SetText("Loading conversation…");
     auto draft = fDrafts.find({fAccount,fChat});
     if (draft != fDrafts.end()) {
@@ -533,35 +601,50 @@ void MainWindow::SelectChat(uint32 id) {
         fQuoteText = String(draft->second,"quoteText"); fAttachmentType = String(draft->second,"attachmentType");
     }
     DraftLabel();
-    SetComposeEnabled(false); RefreshMessages();
+    if (unread && !target) {
+        fRefreshing = true;
+        Call("get_first_unread_message_of_chat",Json::array({fAccount,id}),
+            [this,generation = fGeneration,request = fMessageRequest](const Json& first) {
+                if (fGeneration != generation || fMessageRequest != request) return;
+                fRefreshing = fRefreshAgain = false;
+                RefreshMessages(HistoryMove::Keep,first.is_number_unsigned() ? first.get<uint32>() : 0u);
+            });
+    } else RefreshMessages(HistoryMove::Keep,target,target != 0);
 }
-void MainWindow::RefreshMessages(bool older) {
+void MainWindow::RefreshMessages(HistoryMove move, uint32 target, bool selectTarget) {
     if (!fAccount || !fChat) return;
-    if (fRefreshing) { fRefreshAgain = true; return; }
-    if (older) fLimit += 100;
+    if (fRefreshing && move == HistoryMove::Keep && !target) { fRefreshAgain = true; return; }
     fRefreshing = true;
     uint64_t generation = fGeneration, request = ++fMessageRequest;
     uint32 account = fAccount, chat = fChat;
-    Call("get_full_chat_by_id",Json::array({account,chat}),[this,generation](const Json& data) {
-        if (generation != fGeneration || !data.is_object() || data.contains("_rpcError")) return;
+    Call("get_full_chat_by_id",Json::array({account,chat}),[this,generation,request](const Json& data) {
+        if (generation != fGeneration || request != fMessageRequest || !data.is_object() || data.contains("_rpcError")) return;
         fTitle->SetText((String(data,"name") + (data.value("isEncrypted",false) ? "" : " · unencrypted email")).c_str());
         SetComposeEnabled(data.value("canSend",false));
         bool request = data.value("isContactRequest",false);
         if (request && fAccept->IsHidden()) fAccept->Show();
         else if (!request && !fAccept->IsHidden()) fAccept->Hide();
     });
-    Call("get_message_ids",Json::array({account,chat,false,false}),[this,generation,request,account,chat,older](const Json& all) {
+    Call("get_message_ids",Json::array({account,chat,false,false}),
+        [this,generation,request,account,move,target,selectTarget](const Json& all) {
         if (generation != fGeneration || request != fMessageRequest) return;
-        if (!all.is_array()) { fRefreshing = false; return; }
-        Json ids = Json::array(); size_t first = all.size() > fLimit ? all.size() - fLimit : 0;
-        fOlder->SetEnabled(first > 0);
-        if (first && fOlder->IsHidden()) fOlder->Show();
-        else if (!first && !fOlder->IsHidden()) fOlder->Hide();
-        for (size_t i = first; i < all.size(); ++i) ids.push_back(all[i]);
-        Call("get_messages",Json::array({account,ids}),[this,generation,request,ids,older](const Json& objects) {
+        if (!all.is_array()) { fRefreshing = fRefreshAgain = false; return; }
+        auto history = all.get<std::vector<uint32>>();
+        auto range = ConversationPage(history,fHistoryEnd,move,target);
+        bool more = range.end < history.size();
+        uint32 last = more ? history[range.end - 1] : 0;
+        Json ids(std::vector<uint32>(history.begin() + range.first,history.begin() + range.end));
+        Call("get_messages",Json::array({account,ids}),
+            [this,generation,request,ids,move,target,selectTarget,range,more,last](const Json& objects) {
             if (generation != fGeneration || request != fMessageRequest) return;
             fRefreshing = false;
-            if (!objects.is_object() || objects.contains("_rpcError")) return;
+            if (!objects.is_object() || objects.contains("_rpcError")) { fRefreshAgain = false; return; }
+            fHistoryEnd = last;
+            for (auto item : {std::make_pair(fOlder,range.first > 0),
+                    std::make_pair(fNewer,more),std::make_pair(fLatest,more)}) {
+                if (item.second && item.first->IsHidden()) item.first->Show();
+                else if (!item.second && !item.first->IsHidden()) item.first->Hide();
+            }
             BRect bounds = fMessages->Bounds();
             float lastBottom = fMessages->CountItems() ? fMessages->ItemFrame(fMessages->CountItems()-1).bottom : 0;
             bool bottom = bounds.bottom >= lastBottom - 10;
@@ -572,21 +655,30 @@ void MainWindow::RefreshMessages(bool older) {
             if (auto* item = dynamic_cast<MessageItem*>(fMessages->ItemAt(top))) {
                 anchor = item->data.value("id",0u); offset = bounds.top - fMessages->ItemFrame(top).top;
             }
-            Clear(fMessages); int32 anchorIndex = -1, selected = -1;
+            Clear(fMessages); int32 anchorIndex = -1, selected = -1, jumpIndex = -1;
             for (const auto& id : ids) {
                 std::string key = std::to_string(id.get<uint32>());
                 if (!objects.contains(key) || String(objects[key],"kind") != "message") continue;
                 if (id == anchor) anchorIndex = fMessages->CountItems();
                 if (id == selection) selected = fMessages->CountItems();
+                if (target && id == target) jumpIndex = fMessages->CountItems();
                 auto* item = new MessageItem(objects[key]); item->previewsEnabled = fShowPreviews;
                 fMessages->AddItem(item);
             }
+            if (selectTarget && jumpIndex >= 0) { selected = jumpIndex; fMessages->MakeFocus(); }
             if (selected >= 0) fMessages->Select(selected);
-            if (bottom && !older && fMessages->CountItems()) fMessages->ScrollTo(0,std::max(0.0f,
-                fMessages->ItemFrame(fMessages->CountItems()-1).bottom - fMessages->Bounds().Height()));
-            else if (anchorIndex >= 0) fMessages->ScrollTo(0,fMessages->ItemFrame(anchorIndex).top + offset);
+            const float end = fMessages->CountItems() ? fMessages->ItemFrame(fMessages->CountItems()-1).bottom : 0;
+            const float maxScroll = std::max(0.0f,end - fMessages->Bounds().Height());
+            float scroll = 0;
+            if (jumpIndex >= 0) scroll = fMessages->ItemFrame(jumpIndex).top;
+            else if (move == HistoryMove::Latest || (bottom && move == HistoryMove::Keep && !more)) scroll = maxScroll;
+            else if (anchorIndex >= 0) scroll = fMessages->ItemFrame(anchorIndex).top + offset;
+            else if (move == HistoryMove::Earlier) scroll = maxScroll;
+            fMessages->ScrollTo(0,std::clamp(scroll,0.0f,maxScroll));
+            if (selectTarget && jumpIndex < 0)
+                fStatus->SetText(range.foundTarget ? "Could not load that message" : "That message is no longer available");
             if (++fConnectionTicks >= 20) { fConnectionTicks = 0; Connection(fAccount); }
-        LoadPreviews(); MarkVisible();
+            LoadPreviews(); MarkVisible();
             if (fRefreshAgain) { fRefreshAgain = false; RefreshMessages(); }
         });
     });
@@ -883,11 +975,31 @@ void MainWindow::MessageReceived(BMessage* message) try {
     case 'srch': RefreshChats(); break;
     case 'chat': {
         auto* item = dynamic_cast<ChatItem*>(fChats->ItemAt(fChats->CurrentSelection()));
-        if (item) SelectChat(item->id);
+        if (item) SelectChat(item->id,0,item->Unread() != 0);
+        break;
+    }
+    case 'find':
+        if (fChat) Form("Find in conversation","Search this conversation’s full history.",{{"Text:",""}},'fnok',"Find");
+        break;
+    case 'fnda':
+        if (fAccount) Form("Find messages in all chats","Search messages in this profile, including archived chats.",{{"Text:",""}},'faok',"Find");
+        break;
+    case 'fnok': case 'faok':
+        SearchMessages(account,message->what == 'fnok' ? chat : 0,Field(*message,"field0")); break;
+    case 'rspg': MessageResultPage(message->GetUInt64("serial",0),message->GetUInt64("offset",0)); break;
+    case 'rsgo': {
+        uint32 destination = message->GetUInt32("destination",0), id = message->GetUInt32("choice",0);
+        if (account == fAccount && destination && id) {
+            fSearch->SetText("");
+            ShowArchived(message->GetBool("archived",false));
+            SelectChat(destination,id);
+        }
         break;
     }
     case 'rfrs': RefreshChats(); RefreshMessages(); Call("maybe_network",Json::array()); break;
-    case 'oldr': RefreshMessages(true); break;
+    case 'oldr': RefreshMessages(HistoryMove::Earlier); break;
+    case 'newr': RefreshMessages(HistoryMove::Later); break;
+    case 'latr': RefreshMessages(HistoryMove::Latest); break;
     case kSend: Send(); break;
     case 'prof':
         if (fReady) Form("New profile","Choose a name. Leave the invitation empty to use Chatmail relays.",
@@ -1015,11 +1127,7 @@ void MainWindow::MessageReceived(BMessage* message) try {
             Call("add_contact_to_chat",Json::array({account,chat,contact}),[this](const Json&){ RefreshMessages(); });
         }); break;
     }
-    case 'sarc':
-        fArchived = !fArchived;
-        fArchivedMenu->SetMarked(fArchived);
-        fArchiveButton->SetLabel(fArchived ? "Back to chats" : "Archived chats");
-        RefreshChats(); break;
+    case 'sarc': ShowArchived(!fArchived); break;
     case 'cinf': ChatInfo(account,chat); break;
     case 'arch': case 'cark': case 'unac': case 'cpin': case 'cunp': case 'cptg':
     case 'cmon': case 'cmof': case 'cmtg': case 'crea': case 'cunr': case 'dcht':
@@ -1075,6 +1183,19 @@ void MainWindow::MessageReceived(BMessage* message) try {
             DraftLabel(); SaveDraft(); fComposer->MakeFocus();
         }
         break;
+    case 'quot': {
+        auto quote = selected.find("quote");
+        if (quote == selected.end() || !quote->is_object()) break;
+        uint32 id = quote->value("messageId",0u), destination = quote->value("chatId",0u);
+        if (!id || !destination) break;
+        if (destination == fChat) SelectChat(destination,id);
+        else Call("get_full_chat_by_id",Json::array({account,destination}),
+            [this,account,destination,id](const Json& data) {
+                if (account != fAccount || !data.is_object() || data.contains("_rpcError")) return;
+                fSearch->SetText(""); ShowArchived(data.value("archived",false)); SelectChat(destination,id);
+            });
+        break;
+    }
     case 'copy': if (selectedId) Copy(String(selected,"text")); break;
     case 'down':
         if (selectedId) Call("download_full_message",Json::array({fAccount,selectedId}),[this](const Json& result) {
